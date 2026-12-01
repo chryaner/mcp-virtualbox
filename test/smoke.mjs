@@ -26,6 +26,13 @@ try {
     check(/^vm_[a-z_]+$/.test(tool.name), `tool name ${tool.name} is not vm_snake_case`);
     check(tool.description, `${tool.name} has no description`);
     check(tool.inputSchema?.type === "object", `${tool.name} has no object input schema`);
+    // What a client goes by to decide which calls need a person's approval.
+    check(tool.annotations?.title, `${tool.name} has no title annotation`);
+    check(typeof tool.annotations.readOnlyHint === "boolean", `${tool.name} does not say whether it is read-only`);
+    check(
+      tool.annotations.readOnlyHint || typeof tool.annotations.destructiveHint === "boolean",
+      `${tool.name} changes something and does not say whether it is destructive`,
+    );
     for (const [name, prop] of Object.entries(tool.inputSchema.properties ?? {})) {
       check(prop.description, `${tool.name}.${name} has no description`);
     }

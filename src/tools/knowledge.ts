@@ -211,6 +211,7 @@ export function registerKnowledgeTools(server: McpServer) {
     {
       os: z.string().describe("OS name: 'windowsxp', 'windows7', 'windows10', 'windows11', 'ubuntu', 'linux'"),
     },
+    { title: "Read an OS install guide", readOnlyHint: true, openWorldHint: false },
     async ({ os }) => {
       const guide = INSTALL_GUIDES[os.toLowerCase().replace(/\s+/g, "")];
       if (!guide) {

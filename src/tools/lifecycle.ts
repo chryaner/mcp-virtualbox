@@ -29,22 +29,44 @@ function getOSDefaults(osTypeId: string): { memoryMB: number; cpus: number; disk
   return { memoryMB: 2048, cpus: 2, diskSizeMB: 40000 };
 }
 
+// States in which a VM is not running and can be changed.
+const STOPPED_STATES = new Set(["poweroff", "saved", "aborted", "aborted-saved"]);
+const STOP_POLL_MS = 500;
+
+async function vmState(vm: string): Promise<string> {
+  try {
+    const info = parseMachineReadable(await vboxManage("showvminfo", vm, "--machinereadable"));
+    return info["VMState"] || "unknown";
+  } catch {
+    return "inaccessible";
+  }
+}
+
+// map() with at most `limit` calls in flight, results in input order.
+async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
 export function registerLifecycleTools(server: McpServer) {
-  server.tool("vm_list", "List all VirtualBox VMs with their state", {}, async () => {
-    const [all, running] = await Promise.all([
-      vboxManage("list", "vms"),
-      vboxManage("list", "runningvms"),
-    ]);
-    const vms = parseVMList(all);
-    const runningUuids = new Set(parseVMList(running).map(v => v.uuid));
-    const result = vms.map(vm => ({
-      ...vm,
-      state: runningUuids.has(vm.uuid) ? "running" : "poweroff",
-    }));
+  server.tool("vm_list", "List all VirtualBox VMs with their state: running, paused, saved, poweroff, aborted, or another VirtualBox state name. A VM whose settings cannot be read is listed as inaccessible.", {}, { title: "List VMs", readOnlyHint: true, openWorldHint: false }, async () => {
+    const vms = parseVMList(await vboxManage("list", "vms"));
+    // `list runningvms` cannot tell a paused VM from a running one, and says
+    // nothing of a saved or aborted one. Each VM is asked for its own state,
+    // a few at a time: one VBoxManage process per VM.
+    const result = await mapLimited(vms, 8, async (vm) => ({ ...vm, state: await vmState(vm.uuid) }));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   });
 
-  server.tool("vm_info", "Get detailed VM info", { vm: z.string().describe("VM name or UUID") }, async ({ vm }) => {
+  server.tool("vm_info", "Get detailed VM info", { vm: z.string().describe("VM name or UUID") }, { title: "Show VM settings", readOnlyHint: true, openWorldHint: false }, async ({ vm }) => {
     const output = await vboxManage("showvminfo", vm, "--machinereadable");
     const info = parseMachineReadable(output);
     return { content: [{ type: "text", text: JSON.stringify(info, null, 2) }] };
@@ -61,6 +83,7 @@ export function registerLifecycleTools(server: McpServer) {
       diskSizeMB: z.number().optional().describe("Disk size in MB (auto-detected from OS type if not set)"),
       basedir: z.string().optional().describe("Base directory for VM files"),
     },
+    { title: "Create a VM", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ name, osTypeId, memoryMB, cpus, diskSizeMB, basedir }) => {
       const defaults = getOSDefaults(osTypeId);
       const finalMemory = memoryMB ?? defaults.memoryMB;
@@ -121,6 +144,7 @@ export function registerLifecycleTools(server: McpServer) {
       vm: z.string().describe("VM name or UUID"),
       headless: z.boolean().default(true).describe("Start headless (true) or with GUI (false)"),
     },
+    { title: "Start a VM", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ vm, headless }) => {
       const type = headless ? "headless" : "gui";
       await vboxManage("startvm", vm, "--type", type);
@@ -130,14 +154,38 @@ export function registerLifecycleTools(server: McpServer) {
 
   server.tool(
     "vm_stop",
-    "Stop a VM",
+    "Stop a VM and wait until it is off, so that the next call can restore a snapshot, change a setting or delete it.",
     {
       vm: z.string().describe("VM name or UUID"),
-      method: z.enum(["poweroff", "acpipowerbutton", "savestate"]).default("poweroff").describe("Stop method"),
+      method: z.enum(["poweroff", "acpipowerbutton", "savestate"]).default("poweroff").describe("Stop method: poweroff pulls the plug, acpipowerbutton asks the guest OS to shut down (a guest may ignore it), savestate saves the running state to disk"),
+      timeoutMs: z.number().default(45000).describe("How long to wait for the VM to be off, in ms. 0 returns at once without waiting."),
     },
-    async ({ vm, method }) => {
+    { title: "Stop a VM", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    async ({ vm, method, timeoutMs }) => {
       await vboxManage("controlvm", vm, method);
-      return { content: [{ type: "text", text: `VM "${vm}" stopped (${method}).` }] };
+      if (timeoutMs <= 0) {
+        return { content: [{ type: "text", text: `VM "${vm}": ${method} sent, not waited for.` }] };
+      }
+      const start = Date.now();
+      let state = "";
+      for (;;) {
+        const info = parseMachineReadable(await vboxManage("showvminfo", vm, "--machinereadable"));
+        state = info["VMState"] || "";
+        // Off, and the process that ran it has let go of it: until then
+        // VirtualBox refuses a snapshot restore or a delete as "locked".
+        if (STOPPED_STATES.has(state) && !info["SessionName"]) {
+          return { content: [{ type: "text", text: `VM "${vm}" stopped (${method}), state ${state}.` }] };
+        }
+        if (Date.now() - start >= timeoutMs) break;
+        await new Promise(r => setTimeout(r, STOP_POLL_MS));
+      }
+      const hint = method === "acpipowerbutton"
+        ? " The guest may be ignoring the power button (no ACPI support, a login screen that swallows it, or a shutdown still in progress). Call vm_stop again to keep waiting, or use method poweroff."
+        : "";
+      return {
+        content: [{ type: "text", text: `VM "${vm}" is still ${state || "in an unknown state"} ${timeoutMs} ms after ${method}.${hint}` }],
+        isError: true,
+      };
     },
   );
 
@@ -148,6 +196,7 @@ export function registerLifecycleTools(server: McpServer) {
       vm: z.string().describe("VM name or UUID"),
       deleteFiles: z.boolean().default(true).describe("Also delete all associated files (disk images, etc.)"),
     },
+    { title: "Delete a VM", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, deleteFiles }) => {
       const args = ["unregistervm", vm];
       if (deleteFiles) args.push("--delete");
@@ -160,6 +209,7 @@ export function registerLifecycleTools(server: McpServer) {
     "vm_pause",
     "Pause a running VM",
     { vm: z.string().describe("VM name or UUID") },
+    { title: "Pause a VM", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ vm }) => {
       await vboxManage("controlvm", vm, "pause");
       return { content: [{ type: "text", text: `VM "${vm}" paused.` }] };
@@ -170,6 +220,7 @@ export function registerLifecycleTools(server: McpServer) {
     "vm_resume",
     "Resume a paused VM",
     { vm: z.string().describe("VM name or UUID") },
+    { title: "Resume a VM", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ vm }) => {
       await vboxManage("controlvm", vm, "resume");
       return { content: [{ type: "text", text: `VM "${vm}" resumed.` }] };
@@ -180,6 +231,7 @@ export function registerLifecycleTools(server: McpServer) {
     "vm_reset",
     "Hard reset a running VM (like pressing the reset button)",
     { vm: z.string().describe("VM name or UUID") },
+    { title: "Reset a VM", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm }) => {
       await vboxManage("controlvm", vm, "reset");
       return { content: [{ type: "text", text: `VM "${vm}" reset.` }] };
@@ -197,6 +249,7 @@ export function registerLifecycleTools(server: McpServer) {
       automount: z.boolean().default(true).describe("Auto-mount in the guest"),
       transient: z.boolean().default(false).describe("Temporary share that does not persist across VM restarts (can be added while VM is running)"),
     },
+    { title: "Add a shared folder", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ vm, name, hostPath, writable, automount, transient }) => {
       const args = transient
         ? ["sharedfolder", "add", vm, "--name", name, "--hostpath", hostPath, "--transient"]
@@ -216,6 +269,7 @@ export function registerLifecycleTools(server: McpServer) {
       name: z.string().describe("Share name to remove"),
       transient: z.boolean().default(false).describe("Remove a transient share (must match how it was added)"),
     },
+    { title: "Remove a shared folder", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, name, transient }) => {
       const args = ["sharedfolder", "remove", vm, "--name", name];
       if (transient) args.push("--transient");
@@ -235,6 +289,7 @@ export function registerLifecycleTools(server: McpServer) {
       type: z.enum(["dvddrive", "hdd"]).default("dvddrive").describe("Medium type"),
       medium: z.string().describe("Path to ISO/disk, 'emptydrive' to eject, or 'additions' for Guest Additions ISO"),
     },
+    { title: "Attach or eject a disc or disk", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, storagectl, port, device, type, medium }) => {
       const slot = ["storageattach", vm, "--storagectl", storagectl, "--port", String(port), "--device", String(device), "--type", type];
       if (medium === "additions") {
@@ -257,6 +312,7 @@ export function registerLifecycleTools(server: McpServer) {
       action: z.enum(["take", "restore", "delete", "list"]).describe("Snapshot action"),
       snapshotName: z.string().optional().describe("Snapshot name (required for take/restore/delete)"),
     },
+    { title: "Manage snapshots", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, action, snapshotName }) => {
       if (action === "list") {
         try {
@@ -291,13 +347,14 @@ export function registerLifecycleTools(server: McpServer) {
       vm: z.string().describe("VM name or UUID"),
       args: z.array(z.string()).describe("Arguments to pass to modifyvm (e.g. ['--memory', '4096'])"),
     },
+    { title: "Change VM settings", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, args }) => {
       await vboxManage("modifyvm", vm, ...args);
       return { content: [{ type: "text", text: `Modified "${vm}" with args: ${args.join(" ")}` }] };
     },
   );
 
-  server.tool("vm_list_ostypes", "List available OS type IDs for VM creation", {}, async () => {
+  server.tool("vm_list_ostypes", "List available OS type IDs for VM creation", {}, { title: "List OS types", readOnlyHint: true, openWorldHint: false }, async () => {
     const output = await vboxManage("list", "ostypes");
     // Parse into compact list - handles both old ("ID:" + "Description:") and new ("ID / Description: id -- desc") formats
     const types: Array<{ id: string; description: string }> = [];

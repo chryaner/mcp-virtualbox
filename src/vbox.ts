@@ -66,6 +66,48 @@ export function vboxManage(...args: string[]): Promise<string> {
   });
 }
 
+export interface VBoxResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+// For the one command whose exit code is an answer rather than a verdict:
+// `guestcontrol run` ends with a code that says how the guest program ended,
+// and has that program's output on stdout and stderr whatever the code is.
+// vboxManage() turns every non-zero code into an error and keeps one of the
+// two streams. This one rejects only when VBoxManage could not be run at all.
+export function vboxManageResult(...args: string[]): Promise<VBoxResult> {
+  const command = `VBoxManage ${args.join(" ")}`;
+
+  if (config.dryRun) {
+    config.log(`[dry-run] ${command}`);
+    return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+  }
+
+  config.log(`[exec] ${command}`);
+
+  return new Promise((resolve, reject) => {
+    const child = execFile(config.vboxManagePath, args, { maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && typeof err.code !== "number") {
+        const msg = `VBoxManage ${args[0]} failed: ${failureText(err, stdout, stderr)}`;
+        config.log(`[error] ${msg}`);
+        reject(new VBoxError(args[0], stderr, msg));
+        return;
+      }
+      const exitCode = err ? (err.code as number) : 0;
+      config.log(`[exit ${exitCode}] ${args[0]} (${stdout.length} bytes)`);
+      resolve({
+        exitCode,
+        stdout: stdout.replace(/\r\n/g, "\n"),
+        stderr: stderr.replace(/\r\n/g, "\n"),
+      });
+    });
+    // As in vboxManage(): the guest program must not wait on this pipe.
+    child.stdin?.end();
+  });
+}
+
 export function parseMachineReadable(output: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const line of output.split("\n")) {

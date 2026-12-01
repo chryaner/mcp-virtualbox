@@ -40,20 +40,53 @@ function callTool(name: string, params: Record<string, unknown> = {}) {
 }
 
 describe("vm_list", () => {
-  it("returns VMs with running state", async () => {
-    mockVboxManage
-      .mockResolvedValueOnce('"VM1" {uuid1}\n"VM2" {uuid2}\n')
-      .mockResolvedValueOnce('"VM1" {uuid1}\n');
-    mockParseVMList
-      .mockReturnValueOnce([{ name: "VM1", uuid: "uuid1" }, { name: "VM2", uuid: "uuid2" }])
-      .mockReturnValueOnce([{ name: "VM1", uuid: "uuid1" }]);
+  it("reports each VM's own state, in list order", async () => {
+    const states: Record<string, string> = { u1: "running", u2: "poweroff", u3: "paused", u4: "saved", u5: "aborted" };
+    const vms = Object.keys(states).map((uuid, i) => ({ name: `VM${i + 1}`, uuid }));
+    mockParseVMList.mockReturnValue(vms);
+    mockVboxManage.mockImplementation(async (...args: string[]) => {
+      if (args[0] === "list") return "listing";
+      // The later a VM is in the list, the sooner it answers.
+      await new Promise(r => setTimeout(r, 5 * (5 - vms.findIndex(v => v.uuid === args[1]))));
+      return args[1];
+    });
+    mockParseMachineReadable.mockImplementation((uuid: string) => ({ VMState: states[uuid] }));
 
     const result = await callTool("vm_list");
-    const parsed = JSON.parse(result.content[0].text);
-    expect(parsed).toEqual([
-      { name: "VM1", uuid: "uuid1", state: "running" },
-      { name: "VM2", uuid: "uuid2", state: "poweroff" },
-    ]);
+    expect(JSON.parse(result.content[0].text)).toEqual(vms.map(vm => ({ ...vm, state: states[vm.uuid] })));
+    expect(mockVboxManage).toHaveBeenCalledWith("list", "vms");
+    expect(mockVboxManage).not.toHaveBeenCalledWith("list", "runningvms");
+    expect(mockVboxManage).toHaveBeenCalledWith("showvminfo", "u3", "--machinereadable");
+  });
+
+  it("lists a VM whose settings cannot be read as inaccessible", async () => {
+    mockParseVMList.mockReturnValue([{ name: "<inaccessible>", uuid: "u1" }, { name: "VM2", uuid: "u2" }]);
+    mockVboxManage.mockImplementation(async (...args: string[]) => {
+      if (args[1] === "u1") throw new Error("VBOX_E_FILE_ERROR");
+      return "";
+    });
+    mockParseMachineReadable.mockReturnValue({ VMState: "poweroff" });
+
+    const result = await callTool("vm_list");
+    expect(JSON.parse(result.content[0].text).map((v: { state: string }) => v.state)).toEqual(["inaccessible", "poweroff"]);
+  });
+
+  it("asks about no more than 8 VMs at a time", async () => {
+    mockParseVMList.mockReturnValue(Array.from({ length: 30 }, (_, i) => ({ name: `VM${i}`, uuid: `u${i}` })));
+    mockParseMachineReadable.mockReturnValue({ VMState: "poweroff" });
+    let inFlight = 0;
+    let most = 0;
+    mockVboxManage.mockImplementation(async (...args: string[]) => {
+      if (args[0] === "list") return "";
+      most = Math.max(most, ++inFlight);
+      await new Promise(r => setTimeout(r, 2));
+      inFlight--;
+      return "";
+    });
+
+    const result = await callTool("vm_list");
+    expect(JSON.parse(result.content[0].text)).toHaveLength(30);
+    expect(most).toBe(8);
   });
 
   it("returns empty array when no VMs", async () => {
@@ -153,15 +186,47 @@ describe("vm_start", () => {
 describe("vm_stop", () => {
   it("stops VM with poweroff by default", async () => {
     mockVboxManage.mockResolvedValue("");
-    const result = await callTool("vm_stop", { vm: "TestVM", method: "poweroff" });
+    mockParseMachineReadable.mockReturnValue({ VMState: "poweroff" });
+    const result = await callTool("vm_stop", { vm: "TestVM", method: "poweroff", timeoutMs: 60000 });
     expect(mockVboxManage).toHaveBeenCalledWith("controlvm", "TestVM", "poweroff");
-    expect(result.content[0].text).toContain("poweroff");
+    expect(result.content[0].text).toBe('VM "TestVM" stopped (poweroff), state poweroff.');
+    expect(result.isError).toBeUndefined();
   });
 
-  it("stops VM with acpipowerbutton", async () => {
+  it("waits for the guest to shut down, and for the VM to be let go of", async () => {
     mockVboxManage.mockResolvedValue("");
-    await callTool("vm_stop", { vm: "TestVM", method: "acpipowerbutton" });
+    mockParseMachineReadable
+      .mockReturnValueOnce({ VMState: "running", SessionName: "headless" })
+      .mockReturnValueOnce({ VMState: "stopping", SessionName: "headless" })
+      .mockReturnValueOnce({ VMState: "poweroff", SessionName: "headless" })
+      .mockReturnValue({ VMState: "poweroff" });
+    const result = await callTool("vm_stop", { vm: "TestVM", method: "acpipowerbutton", timeoutMs: 60000 });
     expect(mockVboxManage).toHaveBeenCalledWith("controlvm", "TestVM", "acpipowerbutton");
+    expect(mockParseMachineReadable).toHaveBeenCalledTimes(4);
+    expect(result.content[0].text).toContain("state poweroff");
+  });
+
+  it("takes saved as stopped after savestate", async () => {
+    mockVboxManage.mockResolvedValue("");
+    mockParseMachineReadable.mockReturnValue({ VMState: "saved" });
+    const result = await callTool("vm_stop", { vm: "TestVM", method: "savestate", timeoutMs: 60000 });
+    expect(result.content[0].text).toContain("state saved");
+  });
+
+  it("is an error when the guest ignores the power button", async () => {
+    mockVboxManage.mockResolvedValue("");
+    mockParseMachineReadable.mockReturnValue({ VMState: "running", SessionName: "headless" });
+    const result = await callTool("vm_stop", { vm: "TestVM", method: "acpipowerbutton", timeoutMs: 20 });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("still running 20 ms after acpipowerbutton");
+    expect(result.content[0].text).toContain("method poweroff");
+  });
+
+  it("does not wait when timeoutMs is 0", async () => {
+    mockVboxManage.mockResolvedValue("");
+    const result = await callTool("vm_stop", { vm: "TestVM", method: "acpipowerbutton", timeoutMs: 0 });
+    expect(mockVboxManage).toHaveBeenCalledTimes(1);
+    expect(result.content[0].text).toContain("not waited for");
   });
 });
 

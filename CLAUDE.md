@@ -66,6 +66,10 @@ scripts/
 - UUIDs and VM names should both be accepted wherever VBoxManage supports either
 - Default values should match VirtualBox defaults to avoid surprises
 
+### Annotations
+- Every tool has a `title`, a `readOnlyHint`, and unless it is read-only a `destructiveHint`: clients decide by them which calls need a person's approval. `npm run smoke` fails on a tool without them
+- Read-only means it changes nothing in VirtualBox or in the guest. Destructive means it can lose something: guest state, a file, a setting. Input and command tools are destructive, since they can do anything inside the guest
+
 ### Output Format
 - Return `{ content: [{ type: "text", text: ... }] }` for text results
 - Return `{ content: [{ type: "image", data: base64, mimeType: "image/png" }] }` for screenshots
@@ -88,6 +92,8 @@ This is the most critical file. Rules:
 - `parseMachineReadable()` handles `key="value"` format with backslash unescaping
 - `parseVMList()` handles `"name" {uuid}` format
 - Always pass `--machinereadable` flag where available for consistent parsing
+- `vboxManage()` treats a non-zero exit code as failure. `vboxManageResult()` returns the exit code and both streams instead: it is for `guestcontrol run`, where the code says how the guest program ended (32 + N for exit code N up to 93, 126 above that, 20 for a timeout, 1 for VBoxManage's own failure; measured on 7.2)
+- A guest password never goes on the command line: `withCredentials()` in `guest-control.ts` hands VBoxManage a `--passwordfile`
 
 ---
 

@@ -17,6 +17,7 @@ export function registerInputTools(server: McpServer) {
       count: z.number().default(1).describe("Number of times to send the key combo"),
       delayMs: z.number().default(50).describe("Delay in ms between repeated key presses"),
     },
+    { title: "Press keys", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, keys, raw, count, delayMs }) => {
       let codes: string[];
       if (raw !== undefined) {
@@ -65,6 +66,7 @@ export function registerInputTools(server: McpServer) {
       chunkSize: z.number().default(50).describe("Max characters sent per keyboardputstring call. Smaller is safer; the guest keyboard buffer overruns and drops characters if fed too much at once."),
       delayMs: z.number().default(30).describe("Delay in ms between chunks, giving the guest time to drain its keyboard buffer."),
     },
+    { title: "Type text", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, text, chunkSize, delayMs }) => {
       const size = Math.max(1, chunkSize);
       for (let i = 0; i < text.length; i += size) {
@@ -88,6 +90,7 @@ export function registerInputTools(server: McpServer) {
       button: z.enum(["left", "right", "middle"]).default("left").describe("Mouse button"),
       doubleClick: z.boolean().default(false).describe("Double click"),
     },
+    { title: "Click the mouse", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, x, y, button, doubleClick }) => {
       const done = `Clicked ${button} at (${x}, ${y})${doubleClick ? " (double)" : ""}`;
       try {
@@ -115,6 +118,7 @@ export function registerInputTools(server: McpServer) {
       x: z.number().describe("X coordinate (pixels from left)"),
       y: z.number().describe("Y coordinate (pixels from top)"),
     },
+    { title: "Move the mouse pointer", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ vm, x, y }) => {
       try {
         await putMouseEvents(vm, [{ x, y, buttons: 0 }]);
@@ -134,6 +138,7 @@ export function registerInputTools(server: McpServer) {
       x: z.number().optional().describe("X coordinate to move the pointer to first (pixels from left). Give both x and y, or neither."),
       y: z.number().optional().describe("Y coordinate to move the pointer to first (pixels from top). Give both x and y, or neither."),
     },
+    { title: "Turn the mouse wheel", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ vm, clicks, x, y }) => {
       if ((x === undefined) !== (y === undefined)) {
         return { content: [{ type: "text", text: "Error: give both x and y to aim the scroll, or neither." }], isError: true };
@@ -161,6 +166,7 @@ export function registerInputTools(server: McpServer) {
       button: z.enum(["left", "right", "middle"]).default("left").describe("Mouse button to hold"),
       steps: z.number().int().min(1).max(100).default(10).describe("Intermediate positions the pointer passes through. Programs that track a drag ignore a pointer that jumps straight to the end."),
     },
+    { title: "Drag with the mouse", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, fromX, fromY, toX, toY, button, steps }) => {
       try {
         await putMouseEvents(vm, dragEvents(fromX, fromY, toX, toY, button, steps), 20);

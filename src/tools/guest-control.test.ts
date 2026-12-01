@@ -1,15 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-vi.mock("../vbox.js", () => ({
+vi.mock("../vbox.js", async (original) => ({
+  ...(await original<typeof import("../vbox.js")>()),
   vboxManage: vi.fn(),
-  formatError: vi.fn((e: unknown) => e instanceof Error ? e.message : String(e)),
+  vboxManageResult: vi.fn(),
 }));
 
-import { vboxManage } from "../vbox.js";
-import { registerGuestControlTools } from "./guest-control.js";
+import { vboxManage, vboxManageResult } from "../vbox.js";
+import { registerGuestControlTools, guestExecOutcome, withCredentials } from "./guest-control.js";
 
 const mockVboxManage = vi.mocked(vboxManage);
+const mockRun = vi.mocked(vboxManageResult);
 
 let toolHandlers: Map<string, Function>;
 
@@ -30,9 +33,12 @@ function callTool(name: string, params: Record<string, unknown> = {}) {
   return handler(params);
 }
 
+const ran = (exitCode: number, stdout = "", stderr = "") => ({ exitCode, stdout, stderr });
+const passwordFileOf = (args: string[]) => args[args.indexOf("--passwordfile") + 1];
+
 describe("vm_guest_exec", () => {
   it("executes command with args", async () => {
-    mockVboxManage.mockResolvedValue("Hello World\n");
+    mockRun.mockResolvedValue(ran(0, "Hello World\n"));
     const result = await callTool("vm_guest_exec", {
       vm: "TestVM",
       executable: "C:\\WINDOWS\\system32\\cmd.exe",
@@ -42,57 +48,138 @@ describe("vm_guest_exec", () => {
       timeoutMs: 30000,
     });
     expect(result.content[0].text).toBe("Hello World\n");
+    expect(result.isError).toBeUndefined();
 
-    const call = mockVboxManage.mock.calls[0];
-    expect(call).toContain("guestcontrol");
-    expect(call).toContain("--exe");
+    const call = mockRun.mock.calls[0];
+    expect(call.slice(0, 5)).toEqual(["guestcontrol", "TestVM", "run", "--exe", "C:\\WINDOWS\\system32\\cmd.exe"]);
     expect(call).toContain("--username");
     expect(call).toContain("admin");
-    expect(call).toContain("--password");
-    expect(call).toContain("pass123");
-    expect(call).toContain("--");
-    expect(call).toContain("/c");
-    expect(call).toContain("echo");
+    expect(call.slice(-4)).toEqual(["--", "/c", "echo", "Hello"]);
   });
 
-  it("omits --password when password is empty", async () => {
-    mockVboxManage.mockResolvedValue("output");
-    await callTool("vm_guest_exec", {
-      vm: "TestVM",
-      executable: "/bin/ls",
-      args: [],
-      username: "user",
-      password: "",
-      timeoutMs: 30000,
+  it("never puts the password on the command line", async () => {
+    let inFile = "";
+    mockRun.mockImplementation(async (...args: string[]) => {
+      inFile = readFileSync(passwordFileOf(args), "utf8");
+      return ran(0, "ok");
     });
-    const call = mockVboxManage.mock.calls[0];
+    await callTool("vm_guest_exec", {
+      vm: "TestVM", executable: "/bin/true", args: [], username: "user", password: "hunter2", timeoutMs: 5000,
+    });
+    const call = mockRun.mock.calls[0];
     expect(call).not.toContain("--password");
+    expect(call).not.toContain("hunter2");
+    expect(inFile).toBe("hunter2");
+    expect(existsSync(passwordFileOf(call))).toBe(false);
+  });
+
+  it("passes no password at all when it is empty", async () => {
+    mockRun.mockResolvedValue(ran(0, "output"));
+    await callTool("vm_guest_exec", {
+      vm: "TestVM", executable: "/bin/ls", args: [], username: "user", password: "", timeoutMs: 30000,
+    });
+    const call = mockRun.mock.calls[0];
+    expect(call).not.toContain("--password");
+    expect(call).not.toContain("--passwordfile");
   });
 
   it("handles no output", async () => {
-    mockVboxManage.mockResolvedValue("");
+    mockRun.mockResolvedValue(ran(0));
     const result = await callTool("vm_guest_exec", {
       vm: "TestVM", executable: "/bin/true", args: [], username: "user", password: "p", timeoutMs: 5000,
     });
     expect(result.content[0].text).toBe("(no output)");
   });
 
-  it("handles errors", async () => {
-    mockVboxManage.mockRejectedValue(new Error("Guest Additions not running"));
+  it("reports a VBoxManage that could not be run", async () => {
+    mockRun.mockRejectedValue(new Error("spawn VBoxManage ENOENT"));
     const result = await callTool("vm_guest_exec", {
       vm: "TestVM", executable: "/bin/ls", args: [], username: "user", password: "p", timeoutMs: 5000,
     });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain("Guest exec failed");
+    expect(result.content[0].text).toBe("Guest exec failed: spawn VBoxManage ENOENT");
   });
 
   it("does not pass -- when args is empty", async () => {
-    mockVboxManage.mockResolvedValue("ok");
+    mockRun.mockResolvedValue(ran(0, "ok"));
     await callTool("vm_guest_exec", {
       vm: "TestVM", executable: "/bin/true", args: [], username: "user", password: "p", timeoutMs: 5000,
     });
-    const call = mockVboxManage.mock.calls[0];
-    expect(call).not.toContain("--");
+    expect(mockRun.mock.calls[0]).not.toContain("--");
+  });
+
+  it("returns the exit code and both streams of a command that failed", async () => {
+    mockRun.mockResolvedValue(ran(35, "compiling main.c\n", "main.c:3: error: expected ';'\n"));
+    const result = await callTool("vm_guest_exec", {
+      vm: "TestVM", executable: "/usr/bin/make", args: [], username: "user", password: "p", timeoutMs: 5000,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe("Exit code: 3\nstdout:\ncompiling main.c\nstderr:\nmain.c:3: error: expected ';'");
+  });
+});
+
+// The exit codes are what VBoxManage 7.2.0 returned for `cmd /c exit N` in a
+// Windows 10 guest: 33 for 1, 35 for 3, 65 for 33, 126 for 94 and everything
+// above it, 20 for a command that outlived --timeout.
+describe("guestExecOutcome", () => {
+  it("keeps plain stdout for a command that succeeded", () => {
+    expect(guestExecOutcome(ran(0, "Linux\n"), 1000)).toEqual({ text: "Linux\n", isError: false });
+  });
+
+  it("shows stderr of a command that succeeded but wrote to it", () => {
+    expect(guestExecOutcome(ran(0, "out\n", "warning\n"), 1000)).toEqual({
+      text: "Exit code: 0\nstdout:\nout\nstderr:\nwarning",
+      isError: false,
+    });
+  });
+
+  it.each([[33, 1], [35, 3], [65, 33], [125, 93]])("reads VBoxManage exit %i as guest exit %i", (vbox, guest) => {
+    expect(guestExecOutcome(ran(vbox), 1000)).toEqual({ text: `Exit code: ${guest}`, isError: true });
+  });
+
+  it("says what it cannot know about a high exit code", () => {
+    const { text, isError } = guestExecOutcome(ran(126, "partial\n"), 1000);
+    expect(isError).toBe(true);
+    expect(text).toBe("Exit code: 94 or higher (VirtualBox does not pass on which)\nstdout:\npartial");
+  });
+
+  it("keeps what a command printed before it timed out", () => {
+    const { text, isError } = guestExecOutcome(ran(20, "before\n"), 3000);
+    expect(isError).toBe(true);
+    expect(text).toBe("Guest exec timed out: the command was still running after 3000 ms.\nstdout:\nbefore");
+  });
+
+  it("reports VBoxManage's own failure with its error code", () => {
+    const stderr = "VBoxManage: error: The specified user was not able to logon on guest\n" +
+      "VBoxManage: error: Details: code VBOX_E_IPRT_ERROR (0x80bb0005), component GuestSessionWrap\n";
+    const { text, isError } = guestExecOutcome(ran(1, "", stderr), 1000);
+    expect(isError).toBe(true);
+    expect(text).toMatch(/^Guest exec failed: \[VBOX_E_IPRT_ERROR\] VBoxManage guestcontrol failed: VBoxManage: error: The specified user/);
+  });
+
+  it("has something to say when VBoxManage fails silently", () => {
+    expect(guestExecOutcome(ran(2), 1000).text).toBe(
+      "Guest exec failed: [UNKNOWN] VBoxManage guestcontrol failed: VBoxManage exit code 2, no explanation",
+    );
+  });
+});
+
+describe("withCredentials", () => {
+  it("removes the password file when the command fails too", async () => {
+    let file = "";
+    await expect(withCredentials("u", "secret", async (args) => {
+      file = passwordFileOf(args);
+      expect(readFileSync(file, "utf8")).toBe("secret");
+      throw new Error("no session");
+    })).rejects.toThrow("no session");
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("makes the file readable by its owner only", async () => {
+    const { statSync } = await import("node:fs");
+    await withCredentials("u", "secret", async (args) => {
+      expect(statSync(passwordFileOf(args)).mode & 0o077).toBe(0);
+    });
   });
 });
 
@@ -103,13 +190,15 @@ describe("vm_guest_copy_to", () => {
       vm: "TestVM", hostPath: "C:\\file.txt", guestPath: "C:\\dest\\",
       username: "admin", password: "pass",
     });
-    expect(mockVboxManage).toHaveBeenCalledWith(
+    const call = mockVboxManage.mock.calls[0] as string[];
+    expect(call.slice(0, 7)).toEqual([
       "guestcontrol", "TestVM", "copyto",
       "--target-directory", "C:\\dest\\",
       "--username", "admin",
-      "--password", "pass",
-      "C:\\file.txt",
-    );
+    ]);
+    expect(call[7]).toBe("--passwordfile");
+    expect(call[9]).toBe("C:\\file.txt");
+    expect(call).not.toContain("pass");
     expect(result.content[0].text).toContain("Copied");
   });
 });
@@ -121,13 +210,15 @@ describe("vm_guest_copy_from", () => {
       vm: "TestVM", guestPath: "C:\\file.txt", hostPath: "D:\\dest\\",
       username: "admin", password: "pass",
     });
-    expect(mockVboxManage).toHaveBeenCalledWith(
+    const call = mockVboxManage.mock.calls[0] as string[];
+    expect(call.slice(0, 7)).toEqual([
       "guestcontrol", "TestVM", "copyfrom",
       "--target-directory", "D:\\dest\\",
       "--username", "admin",
-      "--password", "pass",
-      "C:\\file.txt",
-    );
+    ]);
+    expect(call[7]).toBe("--passwordfile");
+    expect(call[9]).toBe("C:\\file.txt");
+    expect(call).not.toContain("pass");
     expect(result.content[0].text).toContain("Copied");
   });
 });

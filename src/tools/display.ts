@@ -10,6 +10,7 @@ export function registerDisplayTools(server: McpServer) {
     "vm_screenshot",
     "Take a screenshot of the VM display, returns as image. Use this in a vision loop during OS installation: screenshot → analyze → send input → repeat.",
     { vm: z.string().describe("VM name or UUID") },
+    { title: "Take a screenshot", readOnlyHint: true, openWorldHint: false },
     async ({ vm }) => {
       const filename = `screenshot_${Date.now()}.png`;
       const filepath = join(config.screenshotDir, filename);
@@ -31,6 +32,7 @@ export function registerDisplayTools(server: McpServer) {
     "vm_screen_info",
     "Get VM display resolution and settings",
     { vm: z.string().describe("VM name or UUID") },
+    { title: "Show screen resolution", readOnlyHint: true, openWorldHint: false },
     async ({ vm }) => {
       const output = await vboxManage("showvminfo", vm, "--machinereadable");
       const info = parseMachineReadable(output);

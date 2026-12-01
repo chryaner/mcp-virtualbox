@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 vi.mock("../vbox.js", () => ({
   vboxManage: vi.fn(),
@@ -14,10 +17,9 @@ vi.mock("ssh2", () => {
   return {
     Client: function MockSSHClient(this: any) {
       const conn = new EventEmitter();
-      conn.connect = function(..._args: any[]) {
-        // Defer ready/error emission so the test can set up .on() handlers first
-        return conn;
-      };
+      // Emits nothing itself: the test emits ready or error once the
+      // handlers are in place.
+      conn.connect = vi.fn(() => conn);
       conn.exec = vi.fn();
       conn.end = vi.fn();
       lastMockConn = conn;
@@ -209,6 +211,41 @@ describe("vm_exec_ssh", () => {
     const result = await promise;
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain("Connection refused");
+  });
+
+  it("reads the private key from privateKeyPath", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-vbox-test-"));
+    const keyFile = join(dir, "id_test");
+    writeFileSync(keyFile, "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n");
+    try {
+      lastMockConn = undefined;
+      const promise = callTool("vm_exec_ssh", {
+        host: "127.0.0.1", port: 2222, username: "user", privateKeyPath: keyFile, passphrase: "pp",
+        command: "true", timeoutMs: 5000,
+      });
+      await vi.waitFor(() => expect(lastMockConn?.connect).toHaveBeenCalled());
+      expect(lastMockConn.connect.mock.calls[0][0]).toMatchObject({
+        username: "user",
+        privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n",
+        passphrase: "pp",
+      });
+      lastMockConn.emit("error", new Error("done"));
+      await promise;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says which key file it could not read, without opening a connection", async () => {
+    lastMockConn = undefined;
+    const missing = join(tmpdir(), "mcp-vbox-test-no-such-key");
+    const result = await callTool("vm_exec_ssh", {
+      host: "127.0.0.1", port: 2222, username: "user", privateKeyPath: missing,
+      command: "true", timeoutMs: 5000,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain(`Cannot read the private key file "${missing}"`);
+    expect(lastMockConn).toBeUndefined();
   });
 });
 

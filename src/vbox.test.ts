@@ -1,5 +1,7 @@
-import { describe, it, expect } from "vitest";
-import { parseMachineReadable, parseVMList, VBoxError, formatError, failureText } from "./vbox.js";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { join } from "node:path";
+import { parseMachineReadable, parseVMList, VBoxError, formatError, failureText, vboxManageResult } from "./vbox.js";
+import { config } from "./types.js";
 
 describe("parseMachineReadable", () => {
   it("parses key=value pairs", () => {
@@ -114,5 +116,31 @@ describe("failureText", () => {
 
   it("passes on why the process could not start", () => {
     expect(failureText({ code: "ENOENT", message: "spawn VBoxManage ENOENT" }, "", "")).toBe("spawn VBoxManage ENOENT");
+  });
+});
+
+// A real process stands in for VBoxManage here: node itself.
+describe("vboxManageResult", () => {
+  const realPath = config.vboxManagePath;
+  beforeEach(() => { config.vboxManagePath = process.execPath; });
+  afterEach(() => { config.vboxManagePath = realPath; });
+
+  it("resolves with the exit code and both streams of a command that failed", async () => {
+    const script = "process.stdout.write('out\\r\\n'); process.stderr.write('err\\r\\n'); process.exitCode = 35;";
+    await expect(vboxManageResult("-e", script)).resolves.toEqual({ exitCode: 35, stdout: "out\n", stderr: "err\n" });
+  });
+
+  it("resolves with exit code 0", async () => {
+    await expect(vboxManageResult("-e", "console.log('fine')")).resolves.toEqual({ exitCode: 0, stdout: "fine\n", stderr: "" });
+  });
+
+  it("does not leave the command waiting on stdin", async () => {
+    const script = "process.stdin.on('data', () => {}).on('end', () => console.log('stdin ended'));";
+    await expect(vboxManageResult("-e", script)).resolves.toMatchObject({ exitCode: 0, stdout: "stdin ended\n" });
+  });
+
+  it("rejects when the program cannot be started", async () => {
+    config.vboxManagePath = join(process.cwd(), "no-such-vboxmanage");
+    await expect(vboxManageResult("list", "vms")).rejects.toThrow(/VBoxManage list failed: .*ENOENT/);
   });
 });

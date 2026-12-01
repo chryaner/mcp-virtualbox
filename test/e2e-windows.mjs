@@ -89,15 +89,6 @@ async function cmd(...words) {
   return { ok: !result.isError, text: textOf(result).trim() };
 }
 
-async function waitForState(state, timeoutMs = 120_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if ((await info()).VMState === state) return;
-    await sleep(2_000);
-  }
-  throw new Error(`the VM did not reach state ${state} within ${timeoutMs / 1000}s`);
-}
-
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 // Decodes an 8-bit RGB or RGBA PNG, as VirtualBox writes them, to raw pixels.
@@ -201,6 +192,10 @@ async function main() {
     check(ver.ok && ver.text.includes("Microsoft Windows"), "a command runs through Guest Additions", ver.text);
     console.log(`       ${ver.text.split("\n").pop()}`);
     check((await cmd("echo", "one", "two")).text === "one two", "arguments arrive separately");
+    // A command that fails: its exit code, and what it printed before failing.
+    const failed3 = await server.call("vm_guest_exec", { vm: VM, executable: "C:\\Windows\\System32\\cmd.exe", args: ["/c", "echo to-out& echo to-err 1>&2& exit 3"], ...creds });
+    check(failed3.isError && /^Exit code: 3$/m.test(textOf(failed3)), "a failing command's exit code comes back", textOf(failed3));
+    check(/stdout:\nto-out\s*\nstderr:\nto-err/.test(textOf(failed3)), "with its stdout and its stderr", textOf(failed3));
     const wrong = await server.call("vm_guest_exec", { vm: VM, executable: "C:\\Windows\\System32\\cmd.exe", args: ["/c", "ver"], username: USER, password: PASSWORD + "x" });
     check(wrong.isError, "a wrong password is reported as an error");
 
@@ -320,9 +315,8 @@ VM ${VM} kept for inspection (ssh port ${SSH_PORT}, winrm port ${WINRM_PORT})`);
     return;
   }
   begin("vm_stop, vm_delete");
+  // vm_stop returns when the VM is off and unlocked, so it can go at once.
   await tool("vm_stop", { vm: VM, method: "poweroff" });
-  await waitForState("poweroff");
-  await sleep(2_000);
   await tool("vm_delete", { vm: VM, deleteFiles: true });
   check(!JSON.parse(textOf(await tool("vm_list"))).some((v) => v.name === VM), "VM gone from the list");
 }
