@@ -162,6 +162,35 @@ describe("guestExecOutcome", () => {
       "Guest exec failed: [UNKNOWN] VBoxManage guestcontrol failed: VBoxManage exit code 2, no explanation",
     );
   });
+
+  // What VirtualBox 7.2.22 on a Linux host writes for a command whose output
+  // it cannot open: nothing on stdout, these two lines on stderr, exit code 0.
+  const noHandles =
+    "VBoxManage: warning: Error getting stdout handle: VERR_NOT_IMPLEMENTED\n" +
+    "VBoxManage: warning: Error getting stderr handle: VERR_NOT_IMPLEMENTED\n";
+
+  it("explains an output VirtualBox could not read, and what to do instead", () => {
+    const { text, isError } = guestExecOutcome(ran(0, "", noHandles), 1000);
+    expect(isError).toBe(false);
+    expect(text).toMatch(/^Exit code: 0\nNote: VirtualBox could not read this command's output on this host\./);
+    expect(text).toContain("vm_guest_copy_from");
+    expect(text).not.toContain("stderr:");
+    expect(text).not.toContain("VERR_NOT_IMPLEMENTED");
+  });
+
+  it("says so once for a failing command too, after its exit code", () => {
+    const { text, isError } = guestExecOutcome(ran(35, "", noHandles), 1000);
+    expect(isError).toBe(true);
+    expect(text.split("\n")[0]).toBe("Exit code: 3");
+    expect(text.match(/Note: /g)).toHaveLength(1);
+  });
+
+  it("keeps the program's stderr apart from VBoxManage's warnings", () => {
+    const stderr = "VBoxManage.exe: warning: something else\r\nreal error\n".replace("\r\n", "\n");
+    expect(guestExecOutcome(ran(33, "", stderr), 1000).text).toBe(
+      "Exit code: 1\nstderr:\nreal error\nVBoxManage warning: something else",
+    );
+  });
 });
 
 describe("withCredentials", () => {

@@ -363,7 +363,8 @@ PY`);
     uname = textOf(await tool("vm_guest_exec", { vm: VM, executable: "/bin/uname", args: ["-s"], ...creds })).trim();
   }
   if (uname !== "Linux" && process.env.E2E_GUEST_STDOUT === "optional") {
-    console.log(`   !!  the command's output did not come back (got "${uname}"): this host's VirtualBox loses guest output`);
+    console.log("   !!  the command's output did not come back: this host's VirtualBox loses guest output");
+    check(/^Exit code: 0\nNote: VirtualBox could not read this command's output/.test(uname) && uname.includes("vm_guest_copy_from"), "the tool says so, and what to do instead", uname);
   } else {
     check(uname === "Linux", "and its output comes back", `got "${uname}"`);
   }

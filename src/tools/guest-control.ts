@@ -53,35 +53,61 @@ const GUEST_EXIT_BASE = 32;
 const GUEST_EXIT_CLAMPED = 126;
 const GUEST_EXIT_TIMEOUT = 20;
 
-function withStreams(headline: string, stdout: string, stderr: string): string {
+// VBoxManage writes its own warnings to the stderr the guest program's stderr
+// arrives on. One of them explains an output that is missing: on some hosts
+// (seen with VirtualBox 7.2.22 on Linux) it cannot open the guest program's
+// output at all, says so in a warning, and exits with the program's code.
+const VBOX_WARNING = /^VBoxManage(?:\.exe)?: warning: (.*)$/;
+const NO_OUTPUT_HANDLE = /Error getting std(?:out|err) handle/;
+const NO_OUTPUT_NOTE =
+  "Note: VirtualBox could not read this command's output on this host. The command itself ran. " +
+  "To see its output, redirect it to a file in the guest and fetch that with vm_guest_copy_from, or use vm_exec_ssh.";
+
+function splitWarnings(stderr: string): { programStderr: string; notes: string[] } {
+  const program: string[] = [];
+  const notes: string[] = [];
+  let outputLost = false;
+  for (const line of stderr.split("\n")) {
+    const warning = line.match(VBOX_WARNING);
+    if (!warning) program.push(line);
+    else if (NO_OUTPUT_HANDLE.test(warning[1])) outputLost = true;
+    else notes.push(`VBoxManage warning: ${warning[1]}`);
+  }
+  if (outputLost) notes.unshift(NO_OUTPUT_NOTE);
+  return { programStderr: program.join("\n"), notes };
+}
+
+function withStreams(headline: string, stdout: string, stderr: string, notes: string[]): string {
   return [
     headline,
     stdout.trim() ? `stdout:\n${stdout.trimEnd()}` : "",
     stderr.trim() ? `stderr:\n${stderr.trimEnd()}` : "",
+    ...notes,
   ].filter(Boolean).join("\n");
 }
 
 // What vm_guest_exec answers for one finished `guestcontrol run`. A program
 // that fails has usually said why on stdout, so both streams are always kept.
 export function guestExecOutcome(result: VBoxResult, timeoutMs: number): { text: string; isError: boolean } {
-  const { exitCode, stdout, stderr } = result;
+  const { exitCode, stdout } = result;
+  const { programStderr: stderr, notes } = splitWarnings(result.stderr);
   if (exitCode === 0) {
-    if (!stderr.trim()) return { text: stdout || "(no output)", isError: false };
-    return { text: withStreams("Exit code: 0", stdout, stderr), isError: false };
+    if (!stderr.trim() && notes.length === 0) return { text: stdout || "(no output)", isError: false };
+    return { text: withStreams("Exit code: 0", stdout, stderr, notes), isError: false };
   }
   if (exitCode > GUEST_EXIT_BASE && exitCode < GUEST_EXIT_CLAMPED) {
-    return { text: withStreams(`Exit code: ${exitCode - GUEST_EXIT_BASE}`, stdout, stderr), isError: true };
+    return { text: withStreams(`Exit code: ${exitCode - GUEST_EXIT_BASE}`, stdout, stderr, notes), isError: true };
   }
   if (exitCode === GUEST_EXIT_CLAMPED) {
     const least = GUEST_EXIT_CLAMPED - GUEST_EXIT_BASE;
     return {
-      text: withStreams(`Exit code: ${least} or higher (VirtualBox does not pass on which)`, stdout, stderr),
+      text: withStreams(`Exit code: ${least} or higher (VirtualBox does not pass on which)`, stdout, stderr, notes),
       isError: true,
     };
   }
   if (exitCode === GUEST_EXIT_TIMEOUT) {
     return {
-      text: withStreams(`Guest exec timed out: the command was still running after ${timeoutMs} ms.`, stdout, stderr),
+      text: withStreams(`Guest exec timed out: the command was still running after ${timeoutMs} ms.`, stdout, stderr, notes),
       isError: true,
     };
   }

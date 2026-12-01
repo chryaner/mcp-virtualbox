@@ -77,6 +77,8 @@ Answers that were wrong:
 - `vm_guest_exec` threw away the stdout of a command that failed whenever there was anything on
   stderr, and never said what the exit code was: a failed build came back without its log. A
   command that ran past its timeout lost what it had printed until then.
+  Where VirtualBox cannot read a command's output at all (7.2.22 on a Linux host), the tool
+  now says so and what to do instead; the warning that explains it used to be dropped.
 - `vm_list` knew two states. A paused VM was listed as `running`, and a saved or aborted one as
   `poweroff`. Each VM's own state is reported now.
 
