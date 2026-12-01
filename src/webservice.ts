@@ -295,10 +295,14 @@ async function withMouse<T>(
 export const BUTTON_SETTLE_MS = 120;
 
 // The pause before event i: a change of button state gets the full settle
-// time, a pointer that only moves can go as fast as asked.
+// time before it and after it, a pointer that only moves can go as fast as
+// asked. After it too, because a guest that is still taking in a press drops
+// the moves that follow at once: on a slow host a drag lost its first four
+// positions of six, the ones sent within 100 ms of the press.
 export function pauseBefore(events: MouseEvent[], i: number, gapMs: number): number {
   if (i === 0) return 0;
-  return events[i].buttons !== events[i - 1].buttons ? Math.max(gapMs, BUTTON_SETTLE_MS) : gapMs;
+  const changesButtons = (j: number) => j > 0 && events[j].buttons !== events[j - 1].buttons;
+  return changesButtons(i) || changesButtons(i - 1) ? Math.max(gapMs, BUTTON_SETTLE_MS) : gapMs;
 }
 
 // Sends absolute mouse states in order, pausing between them so the guest
