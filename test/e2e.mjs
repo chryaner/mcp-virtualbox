@@ -25,6 +25,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { inflateSync } from "node:zlib";
 import { startServer, textOf } from "./mcp-client.mjs";
 
 const run = promisify(execFile);
@@ -84,6 +85,33 @@ async function tool(name, args, timeoutMs) {
   const result = await server.call(name, args, timeoutMs);
   if (result.isError) throw new Error(`${name} failed: ${textOf(result)}`);
   return result;
+}
+
+// The image in a tool result, as the bytes of a PNG file.
+function pngOf(result) {
+  const image = result.content.find((c) => c.type === "image");
+  if (!image) throw new Error(`no image in the result: ${textOf(result)}`);
+  return Buffer.from(image.data, "base64");
+}
+
+// The compressed pixel data of a PNG, inflated: the same for two pictures
+// only if they show the same thing. Throws on a file that is cut short.
+function rawPixels(png) {
+  const chunks = [];
+  for (let at = 8; at < png.length; ) {
+    const length = png.readUInt32BE(at);
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") chunks.push(png.subarray(at + 8, at + 8 + length));
+    at += 12 + length;
+  }
+  return inflateSync(Buffer.concat(chunks));
+}
+
+function decodes(png) {
+  try {
+    return rawPixels(png).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 async function info() {
@@ -202,13 +230,26 @@ async function main() {
   }
 
   begin("vm_screenshot, vm_screen_info");
-  const shot = (await tool("vm_screenshot", { vm: VM })).content[0];
+  const shown = await tool("vm_screenshot", { vm: VM });
+  const shot = shown.content[0];
   const png = Buffer.from(shot.data, "base64");
   check(shot.type === "image" && shot.mimeType === "image/png", "returns an image");
   check(png.subarray(1, 4).toString() === "PNG" && png.length > 1000, `a real PNG, ${png.length} bytes`);
   const screen = JSON.parse(textOf(await tool("vm_screen_info", { vm: VM })));
   check(Number(screen.width) >= 640 && Number(screen.height) >= 400, `resolution reported: ${screen.width}x${screen.height}`);
   check(png.readUInt32BE(16) === Number(screen.width) && png.readUInt32BE(20) === Number(screen.height), "the screenshot is that size");
+  check(textOf(shown).startsWith(`Screenshot: ${screen.width}x${screen.height} pixels.`), "and says so beside the image");
+  // Half the screen's width, so the mouse checks below know what to expect.
+  const HALF = Math.floor(Number(screen.width) / 2);
+  const scaled = await tool("vm_screenshot", { vm: VM, maxWidth: HALF });
+  const small = pngOf(scaled);
+  const smallHeight = Math.round((Number(screen.height) * HALF) / Number(screen.width));
+  check(small.readUInt32BE(16) === HALF && small.readUInt32BE(20) === smallHeight, `maxWidth ${HALF} returns a ${HALF}x${smallHeight} image`);
+  check(
+    textOf(scaled).includes(`scaled down from a ${screen.width}x${screen.height} screen`) && textOf(scaled).includes(`maxWidth ${HALF}`),
+    "and says what it was scaled from and how to click on it",
+  );
+  check(decodes(small), "the scaled image is a whole PNG");
 
   begin("vm_keyboard_type, vm_keyboard_scancode");
   // With the login prompt out of the way, a reader on the console receives
@@ -234,6 +275,35 @@ async function main() {
   check((await shifted).stdout === "Abbb", "a combo, a repeated key and raw scancodes arrive as typed");
   const bad = await server.call("vm_keyboard_scancode", { vm: VM, keys: "no-such-key" });
   check(bad.isError && textOf(bad).includes("Available keys"), "an unknown key is refused with the list of known ones");
+
+  begin("vm_wait_for_screen, screenshotAfterMs");
+  // A console nobody has open echoes nothing, so something holds it open and
+  // throws away what it reads: the screen then changes when a tool types and
+  // at no other time.
+  const holder = ssh("sudo sh -c 'timeout 30 cat < /dev/tty1 > /dev/null'", { timeoutMs: 45_000 });
+  await sleep(3_000);
+  const still = await tool("vm_wait_for_screen", { vm: VM });
+  check(/^The screen has been still for 1000 ms, \d+ ms after the call\./.test(textOf(still)), "a quiet screen is stable");
+  check(pngOf(still).readUInt32BE(16) === Number(screen.width), "and comes back as a screenshot");
+  const unchanged = await server.call("vm_wait_for_screen", { vm: VM, until: "changed", timeoutMs: 2_000 });
+  check(unchanged.isError && textOf(unchanged).includes("did not change in 2000 ms"), "waiting for a change on a quiet screen runs out of time, as an error");
+  check(pngOf(unchanged).length > 1000, "that still shows the screen");
+  const typedAt = Date.now();
+  const waiting = tool("vm_wait_for_screen", { vm: VM, until: "changed", timeoutMs: 20_000, maxWidth: HALF });
+  await sleep(2_000);
+  await tool("vm_keyboard_type", { vm: VM, text: "a line that changes the screen ".repeat(2) });
+  const changed = await waiting;
+  const took = Number(/changed, (\d+) ms after/.exec(textOf(changed))?.[1]);
+  check(took >= 1_500 && took < Date.now() - typedAt, `a typed line is a change, noticed ${took} ms into the wait`);
+  check(pngOf(changed).readUInt32BE(16) === HALF, "its screenshot is scaled when asked");
+  const settled = await tool("vm_wait_for_screen", { vm: VM, stableMs: 500 });
+  check(textOf(settled).includes("still for 500 ms"), "and the screen settles again afterwards");
+  const before = rawPixels(pngOf(settled));
+  const after = await tool("vm_keyboard_type", { vm: VM, text: "#".repeat(60), screenshotAfterMs: 500 });
+  check(textOf(after).startsWith("Typed 60 characters."), "an input tool asked for a screenshot still says what it did");
+  check(!before.equals(rawPixels(pngOf(after))), "and the screenshot it returns shows what was typed");
+  await tool("vm_keyboard_scancode", { vm: VM, keys: "enter" });
+  await holder;
 
   begin("vm_mouse_click, vm_mouse_move, vm_mouse_scroll, vm_mouse_drag");
   // The guest reads its own input device, so each tool is checked by the
@@ -311,6 +381,17 @@ PY`);
   expect(pressAt >= 0 && releaseAt > pressAt, "a drag presses, then releases");
   expect(movesHeld >= 5, `with the pointer travelling while the button is held (${movesHeld} positions)`);
   expect(near(last(events, 0), 400, width) && near(last(events, 1), 300, height), "and ends at the pixel asked for");
+
+  events = await recorded(() => tool("vm_mouse_click", { vm: VM, x: 100, y: 80, maxWidth: HALF }));
+  expect(presses(events, "left") === 1, "a click given maxWidth still clicks once");
+  expect(
+    near(last(events, 0), 200.5, width) && near(last(events, 1), (80.5 * height) / smallHeight - 0.5, height),
+    `at the screen pixel under pixel (100, 80) of a ${HALF}-wide screenshot`,
+  );
+  events = await recorded(() => tool("vm_mouse_drag", { vm: VM, fromX: 50, fromY: 50, toX: 150, toY: 100, steps: 4, maxWidth: HALF }));
+  expect(near(last(events, 0), 300.5, width), "a drag given maxWidth ends at the scaled point too");
+  const clickShot = await tool("vm_mouse_click", { vm: VM, x: 10, y: 10, maxWidth: HALF, screenshotAfterMs: 200 });
+  check(pngOf(clickShot).readUInt32BE(16) === HALF, "a click asked for a screenshot returns one, scaled the same way");
 
   const noVM = await server.call("vm_mouse_click", { vm: "no-such-vm-" + VM, x: 1, y: 1 });
   check(noVM.isError && /no-such-vm|not find|Could not find/i.test(textOf(noVM)), "a VM that does not exist is an error that says so");

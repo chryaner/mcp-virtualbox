@@ -1,4 +1,5 @@
-// Mouse input through VirtualBox's own web service.
+// Mouse input, and scaled pictures of the screen, through VirtualBox's own
+// web service.
 //
 // VBoxManage can type and take screenshots but has no command for the mouse:
 // that needs VirtualBox's Main API. Every VirtualBox installation ships a
@@ -54,6 +55,10 @@ function unescapeXml(value: string): string {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
+    // The service writes the line ends inside a long value as &#xD;. Left
+    // alone, the "xD" would be read as two more characters of base64.
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
     .replace(/&amp;/g, "&");
 }
 
@@ -250,26 +255,31 @@ function service(): Promise<Service> {
   return starting;
 }
 
-async function call(svc: Service, method: string, args: Array<[string, string | number | boolean]>): Promise<string> {
+type Args = Array<[string, string | number | boolean]>;
+
+// The whole reply to one method, for the few that hand back more than one
+// value. A fault is an error.
+async function callXml(svc: Service, method: string, args: Args): Promise<string> {
   const response = await fetch(svc.endpoint, {
     method: "POST",
     headers: { "Content-Type": "text/xml; charset=utf-8", SOAPAction: '""' },
     body: soapEnvelope(method, args),
     signal: AbortSignal.timeout(config.defaultTimeout),
   });
-  const { value, fault } = parseSoapResponse(await response.text());
+  const xml = await response.text();
+  const { fault } = parseSoapResponse(xml);
   if (fault) throw new Error(`${method}: ${fault}`);
   if (!response.ok) throw new Error(`${method}: HTTP ${response.status}`);
-  return value;
+  return xml;
+}
+
+async function call(svc: Service, method: string, args: Args): Promise<string> {
+  return parseSoapResponse(await callXml(svc, method, args)).value;
 }
 
 // Logs on, attaches to the running VM the way a second window would, and
-// hands fn a function that calls a method on the VM's mouse. It always
-// unlocks and logs off again.
-async function withMouse<T>(
-  vm: string,
-  fn: (mouse: (method: string, args: Array<[string, string | number | boolean]>) => Promise<string>) => Promise<T>,
-): Promise<T> {
+// hands fn the VM's console. It always unlocks and logs off again.
+async function withConsole<T>(vm: string, fn: (svc: Service, console: string) => Promise<T>): Promise<T> {
   const svc = await service();
   const vbox = await call(svc, "IWebsessionManager_logon", [["username", svc.user], ["password", svc.password]]);
   try {
@@ -279,8 +289,7 @@ async function withMouse<T>(
     try {
       const console = await call(svc, "ISession_getConsole", [["_this", session]]);
       if (!console) throw new Error(`VM "${vm}" is not running`);
-      const mouse = await call(svc, "IConsole_getMouse", [["_this", console]]);
-      return await fn((method, args) => call(svc, method, [["_this", mouse], ...args]));
+      return await fn(svc, console);
     } finally {
       await call(svc, "ISession_unlockMachine", [["_this", session]]).catch(() => {});
     }
@@ -288,6 +297,69 @@ async function withMouse<T>(
     await call(svc, "IWebsessionManager_logoff", [["refIVirtualBox", vbox]]).catch(() => {});
   }
 }
+
+// ---- the screen ----------------------------------------------------------
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+// The size of the picture vm_screenshot returns for a screen when asked to
+// keep it within maxWidth: the screen itself if it already fits, otherwise
+// scaled down with its proportions kept. The mouse tools use the same answer
+// to turn a position in that picture back into a position on the screen.
+export function scaledSize(screen: Size, maxWidth?: number): Size {
+  if (!maxWidth || screen.width <= maxWidth) return screen;
+  return { width: maxWidth, height: Math.max(1, Math.round((screen.height * maxWidth) / screen.width)) };
+}
+
+// The screen pixel under the middle of pixel `at` of a picture `image` wide
+// (or high) taken of a screen `screen` wide.
+export function screenCoordinate(at: number, image: number, screen: number): number {
+  if (image === screen) return at;
+  return Math.min(screen - 1, Math.max(0, Math.round(((at + 0.5) * screen) / image - 0.5)));
+}
+
+// What the first screen of a running VM shows.
+export interface Display {
+  size(): Promise<Size>;
+  // The screen scaled to `size`, as a PNG file or as raw pixels, four bytes
+  // each: red, green, blue, alpha.
+  capture(size: Size, format: "PNG" | "RGBA"): Promise<Buffer>;
+}
+
+function displayOf(svc: Service, display: string): Display {
+  return {
+    async size() {
+      const xml = await callXml(svc, "IDisplay_getScreenResolution", [["_this", display], ["screenId", 0]]);
+      const width = Number(element(xml, "width"));
+      const height = Number(element(xml, "height"));
+      if (!(width > 0 && height > 0)) throw new Error("the VM has no screen to show yet");
+      return { width, height };
+    },
+    async capture(size, format) {
+      const data = await call(svc, "IDisplay_takeScreenShotToArray", [
+        ["_this", display],
+        ["screenId", 0],
+        ["width", size.width],
+        ["height", size.height],
+        ["bitmapFormat", format],
+      ]);
+      return Buffer.from(data, "base64");
+    },
+  };
+}
+
+// Hands fn the screen of a running VM, over one session however many
+// pictures fn takes.
+export function withDisplay<T>(vm: string, fn: (display: Display) => Promise<T>): Promise<T> {
+  return withConsole(vm, async (svc, console) => {
+    return fn(displayOf(svc, await call(svc, "IConsole_getDisplay", [["_this", console]])));
+  });
+}
+
+// ---- the mouse -----------------------------------------------------------
 
 // How long a button has to stay down, or up, for the guest to notice. Measured
 // against a Linux guest: with 50 ms between a press and its release half the
@@ -305,20 +377,47 @@ export function pauseBefore(events: MouseEvent[], i: number, gapMs: number): num
   return changesButtons(i) || changesButtons(i - 1) ? Math.max(gapMs, BUTTON_SETTLE_MS) : gapMs;
 }
 
+// Hands fn a function that calls a method on the VM's mouse, and the VM's
+// screen beside it.
+function withMouse<T>(
+  vm: string,
+  fn: (mouse: (method: string, args: Args) => Promise<string>, display: () => Promise<Display>) => Promise<T>,
+): Promise<T> {
+  return withConsole(vm, async (svc, console) => {
+    const mouse = await call(svc, "IConsole_getMouse", [["_this", console]]);
+    return fn(
+      (method, args) => call(svc, method, [["_this", mouse], ...args]),
+      async () => displayOf(svc, await call(svc, "IConsole_getDisplay", [["_this", console]])),
+    );
+  });
+}
+
 // Sends absolute mouse states in order, pausing between them so the guest
-// sees separate events rather than one.
-export async function putMouseEvents(vm: string, events: MouseEvent[], gapMs = 20): Promise<void> {
-  await withMouse(vm, async (mouse) => {
+// sees separate events rather than one. With maxWidth the positions are
+// pixels of a screenshot taken with that maxWidth, and are scaled back to
+// the screen.
+export async function putMouseEvents(vm: string, events: MouseEvent[], gapMs = 20, maxWidth?: number): Promise<void> {
+  await withMouse(vm, async (mouse, display) => {
     if ((await mouse("IMouse_getAbsoluteSupported", [])) === "false") {
       throw new Error(
         `VM "${vm}" has no absolute pointing device, so a position cannot be sent to it. ` +
           `Power it off and run vm_modify with ["--mouse", "usbtablet"] (vm_create sets this up).`,
       );
     }
+    let onScreen = (ev: MouseEvent) => ev;
+    if (maxWidth) {
+      const screen = await (await display()).size();
+      const image = scaledSize(screen, maxWidth);
+      onScreen = (ev) => ({
+        x: screenCoordinate(ev.x, image.width, screen.width),
+        y: screenCoordinate(ev.y, image.height, screen.height),
+        buttons: ev.buttons,
+      });
+    }
     for (let i = 0; i < events.length; i++) {
       const pause = pauseBefore(events, i, gapMs);
       if (pause > 0) await sleep(pause);
-      const ev = events[i];
+      const ev = onScreen(events[i]);
       await mouse("IMouse_putMouseEventAbsolute", [
         ["x", apiCoordinate(ev.x)],
         ["y", apiCoordinate(ev.y)],
