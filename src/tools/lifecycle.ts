@@ -169,18 +169,25 @@ export function registerLifecycleTools(server: McpServer) {
       const start = Date.now();
       let state = "";
       for (;;) {
-        const info = parseMachineReadable(await vboxManage("showvminfo", vm, "--machinereadable"));
-        state = info["VMState"] || "";
-        // Off, and the process that ran it has let go of it: until then
-        // VirtualBox refuses a snapshot restore or a delete as "locked".
-        if (STOPPED_STATES.has(state) && !info["SessionName"]) {
-          return { content: [{ type: "text", text: `VM "${vm}" stopped (${method}), state ${state}.` }] };
+        try {
+          const info = parseMachineReadable(await vboxManage("showvminfo", vm, "--machinereadable"));
+          state = info["VMState"] || "";
+          // Off, and the process that ran it has let go of it: until then
+          // VirtualBox refuses a snapshot restore or a delete as "locked".
+          if (STOPPED_STATES.has(state) && !info["SessionName"]) {
+            return { content: [{ type: "text", text: `VM "${vm}" stopped (${method}), state ${state}.` }] };
+          }
+        } catch {
+          // A VM in the middle of shutting down can fail to answer at all
+          // ("Failed to get a console object from the direct session"). That
+          // is one more "not yet", not a failure to stop.
+          state = "shutting down";
         }
         if (Date.now() - start >= timeoutMs) break;
         await new Promise(r => setTimeout(r, STOP_POLL_MS));
       }
       const hint = method === "acpipowerbutton"
-        ? " The guest may be ignoring the power button (no ACPI support, a login screen that swallows it, or a shutdown still in progress). Call vm_stop again to keep waiting, or use method poweroff."
+        ? " The guest may be ignoring the power button (no ACPI support, a login screen that swallows it, or a shutdown still in progress). Check its state with vm_list, or stop it with method poweroff."
         : "";
       return {
         content: [{ type: "text", text: `VM "${vm}" is still ${state || "in an unknown state"} ${timeoutMs} ms after ${method}.${hint}` }],

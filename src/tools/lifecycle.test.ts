@@ -222,6 +222,21 @@ describe("vm_stop", () => {
     expect(result.content[0].text).toContain("method poweroff");
   });
 
+  it("keeps waiting when a VM that is shutting down cannot be asked", async () => {
+    let asked = 0;
+    mockVboxManage.mockImplementation(async (...args: string[]) => {
+      if (args[0] === "showvminfo" && ++asked === 1) {
+        throw new Error("VBoxManage showvminfo failed: Failed to get a console object from the direct session");
+      }
+      return "";
+    });
+    mockParseMachineReadable.mockReturnValue({ VMState: "poweroff" });
+    const result = await callTool("vm_stop", { vm: "TestVM", method: "acpipowerbutton", timeoutMs: 60000 });
+    expect(asked).toBe(2);
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain("state poweroff");
+  });
+
   it("does not wait when timeoutMs is 0", async () => {
     mockVboxManage.mockResolvedValue("");
     const result = await callTool("vm_stop", { vm: "TestVM", method: "acpipowerbutton", timeoutMs: 0 });
