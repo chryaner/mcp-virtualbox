@@ -2,6 +2,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Client as SSHClient } from "ssh2";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { vboxManage, parseMachineReadable, formatError } from "../vbox.js";
 import { guestIPv4Addresses } from "../guest-properties.js";
 
@@ -14,11 +16,23 @@ export function registerNetworkExecTools(server: McpServer) {
       port: z.number().default(2222).describe("SSH port"),
       username: z.string().describe("SSH username"),
       password: z.string().optional().describe("SSH password"),
-      privateKey: z.string().optional().describe("SSH private key contents"),
+      privateKeyPath: z.string().optional().describe("Path on the host to an SSH private key file (a leading ~ is the home directory). Prefer this to privateKey: the key is read by the server and never enters the conversation."),
+      privateKey: z.string().optional().describe("SSH private key contents. Use privateKeyPath instead when the key is in a file."),
+      passphrase: z.string().optional().describe("Passphrase of the private key, if it has one"),
       command: z.string().describe("Command to execute"),
       timeoutMs: z.number().default(30000).describe("Timeout in ms"),
     },
-    async ({ host, port, username, password, privateKey, command, timeoutMs }) => {
+    { title: "Run a command over SSH", readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    async ({ host, port, username, password, privateKeyPath, privateKey: privateKeyText, passphrase, command, timeoutMs }) => {
+      let privateKey = privateKeyText;
+      if (privateKeyPath) {
+        const path = privateKeyPath.replace(/^~(?=$|[/\\])/, homedir());
+        try {
+          privateKey = await readFile(path, "utf8");
+        } catch (e) {
+          return { content: [{ type: "text", text: `Cannot read the private key file "${path}": ${formatError(e)}` }], isError: true };
+        }
+      }
       return new Promise((resolve) => {
         const conn = new SSHClient();
         let stdout = "";
@@ -56,6 +70,7 @@ export function registerNetworkExecTools(server: McpServer) {
           host, port, username,
           ...(password ? { password } : {}),
           ...(privateKey ? { privateKey } : {}),
+          ...(passphrase ? { passphrase } : {}),
           readyTimeout: timeoutMs,
           hostVerifier: () => true,
         });
@@ -75,6 +90,7 @@ export function registerNetworkExecTools(server: McpServer) {
       usePowershell: z.boolean().default(false).describe("Execute as PowerShell command"),
       timeoutMs: z.number().default(30000).describe("Timeout in ms"),
     },
+    { title: "Run a command over WinRM", readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     async ({ host, port, username, password, command, usePowershell, timeoutMs }) => {
       const url = `http://${host}:${port}/wsman`;
       const auth = Buffer.from(`${username}:${password}`).toString("base64");
@@ -100,6 +116,7 @@ export function registerNetworkExecTools(server: McpServer) {
     "vm_get_guest_ip",
     "Get the guest IP address via VirtualBox guest properties",
     { vm: z.string().describe("VM name or UUID") },
+    { title: "Get the guest's IP address", readOnlyHint: true, openWorldHint: false },
     async ({ vm }) => {
       try {
         const output = await vboxManage("guestproperty", "enumerate", vm, "--patterns", "/VirtualBox/GuestInfo/Net/*/V4/IP");
@@ -122,6 +139,7 @@ export function registerNetworkExecTools(server: McpServer) {
       timeoutMs: z.number().default(120000).describe("Timeout in ms"),
       pollIntervalMs: z.number().default(3000).describe("Poll interval in ms"),
     },
+    { title: "Wait for Guest Additions", readOnlyHint: true, openWorldHint: false },
     async ({ vm, timeoutMs, pollIntervalMs }) => {
       const start = Date.now();
       while (Date.now() - start < timeoutMs) {
@@ -147,6 +165,7 @@ export function registerNetworkExecTools(server: McpServer) {
       timeoutMs: z.number().default(120000).describe("Timeout in ms"),
       pollIntervalMs: z.number().default(3000).describe("Poll interval in ms"),
     },
+    { title: "Wait for the guest's network", readOnlyHint: true, openWorldHint: false },
     async ({ vm, timeoutMs, pollIntervalMs }) => {
       const start = Date.now();
       while (Date.now() - start < timeoutMs) {
@@ -174,6 +193,7 @@ export function registerNetworkExecTools(server: McpServer) {
       guestPort: z.number().describe("Guest port"),
       adapter: z.number().default(1).describe("Network adapter number (1-based)"),
     },
+    { title: "Forward a host port to the guest", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     async ({ vm, name, protocol, hostPort, guestPort, adapter }) => {
       const rule = `${name},${protocol},,${hostPort},,${guestPort}`;
       // Check if VM is running - use controlvm for running VMs, modifyvm for powered-off ones

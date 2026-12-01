@@ -95,6 +95,11 @@ describe("pauseBefore", () => {
     expect(pauseBefore([at(0), at(0)], 1, 0)).toBe(0);
   });
 
+  it("holds the first move of a drag back until the press has registered", () => {
+    const drag = [at(0), at(1), at(1), at(1), at(0)];
+    expect(drag.map((_, i) => pauseBefore(drag, i, 20))).toEqual([0, BUTTON_SETTLE_MS, BUTTON_SETTLE_MS, 20, BUTTON_SETTLE_MS]);
+  });
+
   it("never shortens a longer gap", () => {
     expect(pauseBefore([at(0), at(1)], 1, 500)).toBe(500);
   });

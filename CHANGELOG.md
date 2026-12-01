@@ -2,13 +2,18 @@
 
 ## 1.1.0
 
-The first release that has been run, tool by tool, against real virtual machines. That found ten
-bugs, most of them tools that had never worked on VirtualBox 7.
+The first release that has been run, tool by tool, against real virtual machines. That found
+thirteen bugs, most of them tools that had never worked on VirtualBox 7.
 
 ### Added
 
 - `vm_mouse_move`, `vm_mouse_scroll` and `vm_mouse_drag`: hover, turn the wheel, and press-move-release.
 - `vm_install_guide` ends with a section on what goes wrong with any guest and what to do about it.
+- `vm_exec_ssh` takes `privateKeyPath`, the path of a key file on the host, and a `passphrase`.
+  With only `privateKey` the assistant had to read the key into the conversation to pass it on.
+- Every tool carries MCP annotations: a title, whether it only reads, and whether what it changes
+  can be destructive. A client can let `vm_screenshot`, `vm_list` or `vm_wait_for_network` through
+  without asking, and ask before `vm_delete`.
 
 ### Changed
 
@@ -18,9 +23,19 @@ bugs, most of them tools that had never worked on VirtualBox 7.
   on a loopback port, with a user name and password made up for that one process. The Python helper
   is still tried if the web service will not start.
 - `vm_exec_winrm` output starts with the command's exit code.
+- `vm_stop` waits until the VM is off and unlocked, for up to `timeoutMs` (45 s by default; 0 for
+  the old behaviour), and is an error if it is still running then. It used to answer "stopped" the
+  moment the power button was pressed, and the snapshot restore or delete that followed failed on
+  a VM that was still shutting down.
+- `vm_guest_exec` answers a command that exits with a non-zero code with `Exit code: N`, its
+  stdout and its stderr. A command that succeeds is answered as before, with its stdout.
 
 ### Security
 
+- The guest password of `vm_guest_exec`, `vm_guest_copy_to` and `vm_guest_copy_from` goes to
+  VBoxManage in a file only the current user can read, removed when the command ends. It was a
+  command line argument: readable by every process on the host while the command ran, and written
+  to the debug log.
 - `@modelcontextprotocol/sdk` 1.27 to 1.32 and `zod` 3 to 4, which clears every advisory `npm audit`
   reported, in the SDK itself and in the `hono`, `body-parser`, `path-to-regexp` and `zod` it pulls in.
 - A failed VBoxManage call with nothing on stderr no longer puts its whole command line into the
@@ -56,6 +71,16 @@ The mouse:
   50 ms apart, and the guest saw the pointer move with no button at all. Button changes are now
   120 ms apart; 18 of 18 clicks arrived in the same test.
 - `vm_mouse_click` clicked one pixel up and to the left of the screenshot pixel asked for.
+
+Answers that were wrong:
+
+- `vm_guest_exec` threw away the stdout of a command that failed whenever there was anything on
+  stderr, and never said what the exit code was: a failed build came back without its log. A
+  command that ran past its timeout lost what it had printed until then.
+  Where VirtualBox cannot read a command's output at all (7.2.22 on a Linux host), the tool
+  now says so and what to do instead; the warning that explains it used to be dropped.
+- `vm_list` knew two states. A paused VM was listed as `running`, and a saved or aborted one as
+  `poweroff`. Each VM's own state is reported now.
 
 Smaller:
 

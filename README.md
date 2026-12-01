@@ -97,7 +97,7 @@ Every row is checked by its effect inside the guest, not by the tool saying it w
 
 - **A guest that never finishes booting.** Under nested virtualization (a cloud VM, or Windows with Hyper-V, WSL2 or Docker Desktop switched on) a guest sometimes stops in the first seconds of its boot and never recovers. The screenshot shows a kernel log that has stopped, with a clock that is not advancing. `vm_reset` and it boots.
 - **Guest Additions must match the host.** `vm_guest_exec` between a 7.2 host and a guest with a distribution's 7.0 additions fails to start a session. Install them from the host's own ISO: `vm_attach_media` with `medium: "additions"`.
-- **`vm_guest_exec` returns no output on a Linux host.** VirtualBox 7.2.22 on Linux often loses the output of a guest command that exits at once, from `VBoxManage` in a shell too. The command still runs. Redirect its output to a file in the guest and fetch that with `vm_guest_copy_from`, or use `vm_exec_ssh`.
+- **`vm_guest_exec` returns no output on a Linux host.** VirtualBox 7.2.22 on Linux often loses the output of a guest command that exits at once, from `VBoxManage` in a shell too. The command still runs, and VBoxManage warns `Error getting stdout handle: VERR_NOT_IMPLEMENTED`; the tool answers with a note in place of the output. Redirect its output to a file in the guest and fetch that with `vm_guest_copy_from`, or use `vm_exec_ssh`.
 - **Windows refuses a Guest Additions login.** An account with a blank password cannot be used; set one.
 - **A click does nothing.** Absolute positions need a USB tablet as the pointing device. `vm_create` sets that up; for a VM made elsewhere, power it off and run `vm_modify` with `["--mouse", "usbtablet"]`.
 

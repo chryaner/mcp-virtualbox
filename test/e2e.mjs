@@ -139,15 +139,6 @@ async function waitForBoot(attempts = 4, perAttemptMs = 100_000) {
   }
 }
 
-async function waitForState(state, timeoutMs = 90_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if ((await info()).VMState === state) return;
-    await sleep(2_000);
-  }
-  throw new Error(`the VM did not reach state ${state} within ${timeoutMs / 1000}s`);
-}
-
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 async function main() {
@@ -203,6 +194,7 @@ async function main() {
   check((await sshOK("uname -s")) === "Linux", "a command's output comes back");
   const failing = await ssh("exit 7");
   check(failing.code === 7, "a command's exit code comes back");
+  check((await ssh("true", { auth: { privateKeyPath: KEY_PATH } })).code === 0, "the key is also accepted as a file path");
   const refused = await ssh("true", { timeoutMs: 8_000, auth: { password: "not-the-password" } });
   check(refused.code === null && /error|timeout/i.test(refused.text), "a wrong password is an error, not a hang");
   if (SSH_PASSWORD) {
@@ -341,8 +333,7 @@ PY`);
   const installed = await ssh("sudo sh -c 'yes | sh /mnt/additions/VBoxLinuxAdditions.run --nox11'", { timeoutMs: 600_000 });
   check(installed.code === 0 || installed.code === 2, "Guest Additions installed from the attached ISO", installed.text.slice(-600));
   await sshOK("sudo umount /mnt/additions");
-  await tool("vm_stop", { vm: VM, method: "acpipowerbutton" });
-  await waitForState("poweroff");
+  await tool("vm_stop", { vm: VM, method: "acpipowerbutton", timeoutMs: 90_000 }, 100_000);
   await tool("vm_start", { vm: VM });
   await waitForBoot();
   ok("the guest restarted with them");
@@ -372,10 +363,21 @@ PY`);
     uname = textOf(await tool("vm_guest_exec", { vm: VM, executable: "/bin/uname", args: ["-s"], ...creds })).trim();
   }
   if (uname !== "Linux" && process.env.E2E_GUEST_STDOUT === "optional") {
-    console.log(`   !!  the command's output did not come back (got "${uname}"): this host's VirtualBox loses guest output`);
+    console.log("   !!  the command's output did not come back: this host's VirtualBox loses guest output");
+    check(/^Exit code: 0\nNote: VirtualBox could not read this command's output/.test(uname) && uname.includes("vm_guest_copy_from"), "the tool says so, and what to do instead", uname);
   } else {
     check(uname === "Linux", "and its output comes back", `got "${uname}"`);
   }
+  // A command that fails: its exit code, and what it printed before failing.
+  const failed3 = await server.call("vm_guest_exec", { vm: VM, executable: "/bin/sh", args: ["-c", "echo to-out; echo to-err >&2; exit 3"], ...creds });
+  check(failed3.isError && /^Exit code: 3$/m.test(textOf(failed3)), "a failing command's exit code comes back", textOf(failed3));
+  if (!textOf(failed3).includes("to-out") && process.env.E2E_GUEST_STDOUT === "optional") {
+    console.log("   !!  the failing command's output did not come back: this host's VirtualBox loses guest output");
+  } else {
+    check(textOf(failed3).includes("stdout:\nto-out\nstderr:\nto-err"), "with its stdout and its stderr", textOf(failed3));
+  }
+  const slow = await server.call("vm_guest_exec", { vm: VM, executable: "/bin/sleep", args: ["30"], timeoutMs: 3_000, ...creds });
+  check(slow.isError && textOf(slow).includes("timed out"), "a command that outlives its timeout is reported as timed out", textOf(slow));
   const wrong = await server.call("vm_guest_exec", { vm: VM, executable: "/bin/true", username: USER, password: "wrong" });
   check(wrong.isError, "a wrong password is reported as an error");
   const payload = randomBytes(200_000);
@@ -403,6 +405,7 @@ PY`);
   begin("vm_pause, vm_resume");
   await tool("vm_pause", { vm: VM });
   check((await info()).VMState === "paused", "paused");
+  check(JSON.parse(textOf(await tool("vm_list"))).find((v) => v.name === VM)?.state === "paused", "and listed as paused");
   check((await ssh("true", { timeoutMs: 6_000 })).code === null, "a paused guest does not answer");
   await tool("vm_resume", { vm: VM });
   check((await info()).VMState === "running", "running again");
@@ -418,23 +421,22 @@ PY`);
 
   begin("vm_stop, vm_snapshot: restore, delete");
   await sshOK("touch ~/after-snapshot && sync");
-  await tool("vm_stop", { vm: VM, method: "acpipowerbutton" });
-  await waitForState("poweroff");
-  ok("the guest shut itself down on the ACPI power button");
+  // vm_stop returns when the VM is off and unlocked: the restore that
+  // follows at once would otherwise be refused.
+  await tool("vm_stop", { vm: VM, method: "acpipowerbutton", timeoutMs: 90_000 }, 100_000);
+  check((await info()).VMState === "poweroff", "the guest shut itself down on the ACPI power button, and vm_stop waited for it");
   await tool("vm_snapshot", { vm: VM, action: "restore", snapshotName: "fresh" });
   await tool("vm_start", { vm: VM });
   await waitForBoot();
   check((await ssh("test -e ~/after-snapshot")).code !== 0, "restoring the snapshot rolled the disk back");
   await tool("vm_stop", { vm: VM, method: "poweroff" });
-  await waitForState("poweroff");
-  ok("powered off");
+  check((await info()).VMState === "poweroff", "powered off");
   await tool("vm_snapshot", { vm: VM, action: "delete", snapshotName: "fresh" });
   check(textOf(await tool("vm_snapshot", { vm: VM, action: "list" })) === "No snapshots.", "snapshot deleted");
   const missing = await server.call("vm_snapshot", { vm: VM, action: "restore" });
   check(missing.isError, "a snapshot action without a name is refused");
 
   begin("vm_delete");
-  await sleep(2_000);
   await tool("vm_delete", { vm: VM, deleteFiles: true });
   check(!JSON.parse(textOf(await tool("vm_list"))).some((v) => v.name === VM), "gone from the list");
   const gone = await server.call("vm_info", { vm: VM });
