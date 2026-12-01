@@ -5,6 +5,31 @@ import { vboxManage, formatError } from "../vbox.js";
 import { resolveScancodes, getAvailableKeys } from "../scancodes.js";
 import { config } from "../types.js";
 import { MOUSE_BUTTONS, putMouseEvents, putMouseWheel, type MouseButton, type MouseEvent } from "../webservice.js";
+import { maxWidthSchema, screenshotContent } from "./display.js";
+
+// Every input tool can hand back what the screen shows afterwards, which
+// saves the caller a vm_screenshot call per step of a vision loop.
+const screenshotAfterMs = z.number().int().min(0).max(30000).optional()
+  .describe("Return a screenshot taken this many ms after the input, so a separate vm_screenshot call is not needed. Give the guest time to react: 300-1000 for a click or a key, more for a screen that loads. Omit for no screenshot.");
+const keyboardMaxWidth = maxWidthSchema
+  .describe("Scale that screenshot down to at most this many pixels wide, as in vm_screenshot.");
+const mouseMaxWidth = maxWidthSchema
+  .describe("The maxWidth of the vm_screenshot the coordinates were read from. The coordinates are then pixels of that scaled image, and a screenshot returned by this call is scaled the same way. Omit when the coordinates come from a full-size screenshot.");
+
+type Result = { content: Awaited<ReturnType<typeof screenshotContent>>; isError?: boolean };
+
+// The answer to an input that went through: what was done and, if asked for,
+// the screen a moment later. A screenshot that fails does not make the input
+// an error: it happened.
+async function done(vm: string, text: string, afterMs?: number, maxWidth?: number): Promise<Result> {
+  if (afterMs === undefined) return { content: [{ type: "text", text }] };
+  if (afterMs > 0) await new Promise((r) => setTimeout(r, afterMs));
+  try {
+    return { content: [{ type: "text", text }, ...(await screenshotContent(vm, maxWidth))] };
+  } catch (e) {
+    return { content: [{ type: "text", text: `${text}\nThe screenshot afterwards failed: ${formatError(e)}` }] };
+  }
+}
 
 export function registerInputTools(server: McpServer) {
   server.tool(
@@ -16,9 +41,11 @@ export function registerInputTools(server: McpServer) {
       raw: z.string().optional().describe("Raw PS/2 Set 1 scancode bytes as space-separated hex, sent verbatim (e.g. '4f cf' for keypad-1 make+break). Include both make and break bytes. Use when a key is not in the named map. Takes precedence over 'keys'."),
       count: z.number().default(1).describe("Number of times to send the key combo"),
       delayMs: z.number().default(50).describe("Delay in ms between repeated key presses"),
+      screenshotAfterMs,
+      maxWidth: keyboardMaxWidth,
     },
     { title: "Press keys", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    async ({ vm, keys, raw, count, delayMs }) => {
+    async ({ vm, keys, raw, count, delayMs, screenshotAfterMs, maxWidth }) => {
       let codes: string[];
       if (raw !== undefined) {
         codes = raw.trim().split(/\s+/).filter(Boolean).map(b => b.toLowerCase());
@@ -53,7 +80,7 @@ export function registerInputTools(server: McpServer) {
         }
       }
       const label = raw !== undefined ? `raw [${codes.join(" ")}]` : `"${keys}"`;
-      return { content: [{ type: "text", text: `Sent ${label} x${count} (scancodes: ${codes.join(" ")})` }] };
+      return done(vm, `Sent ${label} x${count} (scancodes: ${codes.join(" ")})`, screenshotAfterMs, maxWidth);
     },
   );
 
@@ -65,9 +92,11 @@ export function registerInputTools(server: McpServer) {
       text: z.string().describe("Text to type"),
       chunkSize: z.number().default(50).describe("Max characters sent per keyboardputstring call. Smaller is safer; the guest keyboard buffer overruns and drops characters if fed too much at once."),
       delayMs: z.number().default(30).describe("Delay in ms between chunks, giving the guest time to drain its keyboard buffer."),
+      screenshotAfterMs,
+      maxWidth: keyboardMaxWidth,
     },
     { title: "Type text", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    async ({ vm, text, chunkSize, delayMs }) => {
+    async ({ vm, text, chunkSize, delayMs, screenshotAfterMs, maxWidth }) => {
       const size = Math.max(1, chunkSize);
       for (let i = 0; i < text.length; i += size) {
         const chunk = text.slice(i, i + size);
@@ -76,7 +105,7 @@ export function registerInputTools(server: McpServer) {
           await new Promise(r => setTimeout(r, delayMs));
         }
       }
-      return { content: [{ type: "text", text: `Typed ${text.length} characters.` }] };
+      return done(vm, `Typed ${text.length} characters.`, screenshotAfterMs, maxWidth);
     },
   );
 
@@ -89,24 +118,29 @@ export function registerInputTools(server: McpServer) {
       y: z.number().describe("Y coordinate (pixels from top)"),
       button: z.enum(["left", "right", "middle"]).default("left").describe("Mouse button"),
       doubleClick: z.boolean().default(false).describe("Double click"),
+      maxWidth: mouseMaxWidth,
+      screenshotAfterMs,
     },
     { title: "Click the mouse", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    async ({ vm, x, y, button, doubleClick }) => {
-      const done = `Clicked ${button} at (${x}, ${y})${doubleClick ? " (double)" : ""}`;
+    async ({ vm, x, y, button, doubleClick, maxWidth, screenshotAfterMs }) => {
+      const clicked = `Clicked ${button} at (${x}, ${y})${doubleClick ? " (double)" : ""}`;
       try {
-        await putMouseEvents(vm, clickEvents(x, y, button, doubleClick));
-        return { content: [{ type: "text", text: done }] };
+        await putMouseEvents(vm, clickEvents(x, y, button, doubleClick), undefined, maxWidth);
       } catch (e) {
         // The web service ships with VirtualBox, so this is the rare
         // installation without it, or one where it will not start. The Python
-        // helper this tool used before 1.1 is still tried, for a click only.
+        // helper this tool used before 1.1 is still tried, for a click only,
+        // and only at full size: it cannot ask how large the screen is.
+        if (maxWidth) return { content: [{ type: "text", text: `Mouse click failed: ${formatError(e)}` }], isError: true };
         const viaPython = await clickWithPython(vm, x, y, button, doubleClick);
-        if (viaPython === undefined) return { content: [{ type: "text", text: done }] };
-        return {
-          content: [{ type: "text", text: `Mouse click failed: ${formatError(e)}\nThe Python fallback failed too: ${viaPython}` }],
-          isError: true,
-        };
+        if (viaPython !== undefined) {
+          return {
+            content: [{ type: "text", text: `Mouse click failed: ${formatError(e)}\nThe Python fallback failed too: ${viaPython}` }],
+            isError: true,
+          };
+        }
       }
+      return done(vm, clicked, screenshotAfterMs, maxWidth);
     },
   );
 
@@ -117,15 +151,17 @@ export function registerInputTools(server: McpServer) {
       vm: z.string().describe("VM name or UUID"),
       x: z.number().describe("X coordinate (pixels from left)"),
       y: z.number().describe("Y coordinate (pixels from top)"),
+      maxWidth: mouseMaxWidth,
+      screenshotAfterMs,
     },
     { title: "Move the mouse pointer", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    async ({ vm, x, y }) => {
+    async ({ vm, x, y, maxWidth, screenshotAfterMs }) => {
       try {
-        await putMouseEvents(vm, [{ x, y, buttons: 0 }]);
-        return { content: [{ type: "text", text: `Moved to (${x}, ${y})` }] };
+        await putMouseEvents(vm, [{ x, y, buttons: 0 }], undefined, maxWidth);
       } catch (e) {
         return { content: [{ type: "text", text: `Mouse move failed: ${formatError(e)}` }], isError: true };
       }
+      return done(vm, `Moved to (${x}, ${y})`, screenshotAfterMs, maxWidth);
     },
   );
 
@@ -137,20 +173,22 @@ export function registerInputTools(server: McpServer) {
       clicks: z.number().int().describe("Wheel notches: positive scrolls down, negative scrolls up"),
       x: z.number().optional().describe("X coordinate to move the pointer to first (pixels from left). Give both x and y, or neither."),
       y: z.number().optional().describe("Y coordinate to move the pointer to first (pixels from top). Give both x and y, or neither."),
+      maxWidth: mouseMaxWidth,
+      screenshotAfterMs,
     },
     { title: "Turn the mouse wheel", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    async ({ vm, clicks, x, y }) => {
+    async ({ vm, clicks, x, y, maxWidth, screenshotAfterMs }) => {
       if ((x === undefined) !== (y === undefined)) {
         return { content: [{ type: "text", text: "Error: give both x and y to aim the scroll, or neither." }], isError: true };
       }
       try {
-        if (x !== undefined && y !== undefined) await putMouseEvents(vm, [{ x, y, buttons: 0 }]);
+        if (x !== undefined && y !== undefined) await putMouseEvents(vm, [{ x, y, buttons: 0 }], undefined, maxWidth);
         await putMouseWheel(vm, clicks);
-        const where = x !== undefined ? ` at (${x}, ${y})` : "";
-        return { content: [{ type: "text", text: `Scrolled ${clicks > 0 ? "down" : "up"} ${Math.abs(clicks)}${where}` }] };
       } catch (e) {
         return { content: [{ type: "text", text: `Mouse scroll failed: ${formatError(e)}` }], isError: true };
       }
+      const where = x !== undefined ? ` at (${x}, ${y})` : "";
+      return done(vm, `Scrolled ${clicks > 0 ? "down" : "up"} ${Math.abs(clicks)}${where}`, screenshotAfterMs, maxWidth);
     },
   );
 
@@ -165,15 +203,17 @@ export function registerInputTools(server: McpServer) {
       toY: z.number().describe("Y coordinate to release at (pixels from top)"),
       button: z.enum(["left", "right", "middle"]).default("left").describe("Mouse button to hold"),
       steps: z.number().int().min(1).max(100).default(10).describe("Intermediate positions the pointer passes through. Programs that track a drag ignore a pointer that jumps straight to the end."),
+      maxWidth: mouseMaxWidth,
+      screenshotAfterMs,
     },
     { title: "Drag with the mouse", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    async ({ vm, fromX, fromY, toX, toY, button, steps }) => {
+    async ({ vm, fromX, fromY, toX, toY, button, steps, maxWidth, screenshotAfterMs }) => {
       try {
-        await putMouseEvents(vm, dragEvents(fromX, fromY, toX, toY, button, steps), 20);
-        return { content: [{ type: "text", text: `Dragged ${button} from (${fromX}, ${fromY}) to (${toX}, ${toY})` }] };
+        await putMouseEvents(vm, dragEvents(fromX, fromY, toX, toY, button, steps), 20, maxWidth);
       } catch (e) {
         return { content: [{ type: "text", text: `Mouse drag failed: ${formatError(e)}` }], isError: true };
       }
+      return done(vm, `Dragged ${button} from (${fromX}, ${fromY}) to (${toX}, ${toY})`, screenshotAfterMs, maxWidth);
     },
   );
 }

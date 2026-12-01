@@ -26,7 +26,7 @@ src/
 └── tools/
     ├── lifecycle.ts      # VM lifecycle: list, info, create, start, stop, delete, pause, resume, reset,
     │                     #   attach_media, snapshot, modify, list_ostypes, shared_folder_add/remove
-    ├── display.ts        # Vision: screenshot (→ base64 PNG), screen_info
+    ├── display.ts        # Vision: screenshot (→ base64 PNG), wait_for_screen, screen_info
     ├── input.ts          # Input: keyboard_scancode, keyboard_type, mouse_click, mouse_move,
     │                     #   mouse_scroll, mouse_drag
     ├── guest-control.ts  # Guest Additions: guest_exec, guest_copy_to, guest_copy_from
@@ -41,12 +41,12 @@ scripts/
 
 ---
 
-## Tool Categories (33 tools)
+## Tool Categories (34 tools)
 
 | Category | Count | Tools |
 |----------|-------|-------|
 | Lifecycle | 15 | vm_list, vm_info, vm_create, vm_start, vm_stop, vm_delete, vm_pause, vm_resume, vm_reset, vm_attach_media, vm_snapshot, vm_modify, vm_list_ostypes, vm_shared_folder_add, vm_shared_folder_remove |
-| Display | 2 | vm_screenshot, vm_screen_info |
+| Display | 3 | vm_screenshot, vm_wait_for_screen, vm_screen_info |
 | Input | 6 | vm_keyboard_scancode, vm_keyboard_type, vm_mouse_click, vm_mouse_move, vm_mouse_scroll, vm_mouse_drag |
 | Guest Control | 3 | vm_guest_exec, vm_guest_copy_to, vm_guest_copy_from |
 | Network Exec | 6 | vm_exec_ssh, vm_exec_winrm, vm_get_guest_ip, vm_wait_for_guest_additions, vm_wait_for_network, vm_add_nat_port_forward |
@@ -72,7 +72,8 @@ scripts/
 
 ### Output Format
 - Return `{ content: [{ type: "text", text: ... }] }` for text results
-- Return `{ content: [{ type: "image", data: base64, mimeType: "image/png" }] }` for screenshots
+- Return `{ content: [{ type: "image", data: base64, mimeType: "image/png" }] }` for screenshots,
+  followed by a text block with the image's size: `screenshotContent()` in `display.ts` builds both
 - On error: set `isError: true` with a human-readable message
 - Never let raw VBoxManage stderr leak to the MCP caller unformatted
 
@@ -105,7 +106,7 @@ This is the most critical file. Rules:
 4. **Legacy OS detection** - vm_create auto-detects XP/2000/98/DOS and uses IDE instead of SATA (no AHCI drivers)
 5. **OS-aware defaults** - RAM/CPU/disk auto-selected based on OS type
 6. **PS/2 scancode table** - full Set 1 map with combo support (`ctrl+alt+delete`)
-7. **Mouse via the VirtualBox web service** - VBoxManage has no CLI mouse command, so `src/webservice.ts` starts `vboxwebsrv` (it ships with every VirtualBox) on a loopback port with a per-process password and sends SOAP calls to `IMouse`. Button changes are spaced 120 ms apart: at 50 ms a Linux guest dropped half the clicks
+7. **Mouse and scaled screenshots via the VirtualBox web service** - VBoxManage has no CLI mouse command, so `src/webservice.ts` starts `vboxwebsrv` (it ships with every VirtualBox) on a loopback port with a per-process password and sends SOAP calls to `IMouse`. Button changes are spaced 120 ms apart: at 50 ms a Linux guest dropped half the clicks. The same service scales a screenshot inside VirtualBox (`IDisplay::takeScreenShotToArray`), which is how `maxWidth` and `vm_wait_for_screen` work without an image library. A full-size screenshot still comes from VBoxManage
 8. **WinRM without dependency** - raw SOAP/XML POST to port 5985 with Basic auth
 9. **Install guides as a tool** - `vm_install_guide` returns step-by-step instructions with gotchas so the AI agent doesn't repeat known mistakes
 
@@ -206,3 +207,5 @@ Things the end-to-end runs taught that are not visible in the code:
 - Guest Additions must match the host's version, or guest control cannot start a session.
 - VirtualBox 7.2.22 on a Linux host often returns no stdout from a guest command that exits at once.
 - A mouse button needs about 100 ms down, and 100 ms up, for a guest to register it.
+- The web service breaks a long value into lines that end `&#xD;`. Read as text, that corrupts
+  base64: every numeric character reference has to be decoded.

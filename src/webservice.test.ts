@@ -6,6 +6,8 @@ import {
   parseSoapResponse,
   pauseBefore,
   registeredUserPids,
+  scaledSize,
+  screenCoordinate,
   soapEnvelope,
   webServiceCandidates,
 } from "./webservice.js";
@@ -44,6 +46,16 @@ describe("parseSoapResponse", () => {
     expect(parseSoapResponse(envelope("<r><returnval>a &amp; b &lt;c&gt;</returnval></r>")).value).toBe("a & b <c>");
   });
 
+  it("reads the line ends the service writes into a long value as characters, not as text", () => {
+    // A screenshot comes back as base64 in lines that end "&#xD;\n". Read as
+    // text, the x and the D are two more base64 characters on every line.
+    const pixels = Buffer.from(Array.from({ length: 200 }, (_, i) => i));
+    const lines = pixels.toString("base64").match(/.{1,64}/g)!.join("&#xD;\n");
+    const { value } = parseSoapResponse(envelope(`<r><returnval>${lines}</returnval></r>`));
+    expect(Buffer.from(value, "base64").equals(pixels)).toBe(true);
+    expect(parseSoapResponse(envelope("<r><returnval>a&#65;&#x42;&amp;#67;</returnval></r>")).value).toBe("aAB&#67;");
+  });
+
   it("reports a fault by its text", () => {
     const xml = envelope("<SOAP-ENV:Fault><faultcode>SOAP-ENV:Client</faultcode><faultstring>VirtualBox error: Could not find a registered machine named 'nope'</faultstring></SOAP-ENV:Fault>");
     expect(parseSoapResponse(xml).fault).toBe("VirtualBox error: Could not find a registered machine named 'nope'");
@@ -68,6 +80,41 @@ describe("apiCoordinate", () => {
 
   it("rounds a fractional pixel", () => {
     expect(apiCoordinate(99.6)).toBe(101);
+  });
+});
+
+describe("scaledSize", () => {
+  it("keeps a screen that fits, or one no width was asked for", () => {
+    const screen = { width: 1024, height: 768 };
+    expect(scaledSize(screen)).toBe(screen);
+    expect(scaledSize(screen, 1024)).toBe(screen);
+    expect(scaledSize(screen, 4000)).toBe(screen);
+  });
+
+  it("scales a wider screen down and keeps its proportions", () => {
+    expect(scaledSize({ width: 1920, height: 1080 }, 1280)).toEqual({ width: 1280, height: 720 });
+    expect(scaledSize({ width: 1024, height: 768 }, 640)).toEqual({ width: 640, height: 480 });
+    expect(scaledSize({ width: 720, height: 400 }, 320)).toEqual({ width: 320, height: 178 });
+  });
+});
+
+describe("screenCoordinate", () => {
+  it("leaves a pixel of a full-size picture where it is", () => {
+    expect(screenCoordinate(417, 1024, 1024)).toBe(417);
+  });
+
+  it("finds the screen pixel under the middle of a pixel of a scaled picture", () => {
+    // Half size: picture pixel 100 covers screen pixels 200 and 201.
+    expect(screenCoordinate(100, 960, 1920)).toBe(201);
+    expect(screenCoordinate(0, 640, 1024)).toBe(0);
+    expect(screenCoordinate(9, 640, 1024)).toBe(15);
+    expect(screenCoordinate(468, 480, 768)).toBe(749);
+  });
+
+  it("stays on the screen", () => {
+    expect(screenCoordinate(639, 640, 1024)).toBe(1023);
+    expect(screenCoordinate(5000, 640, 1024)).toBe(1023);
+    expect(screenCoordinate(-3, 640, 1024)).toBe(0);
   });
 });
 

@@ -10,10 +10,28 @@ vi.mock("node:child_process", () => ({
   execFile: vi.fn(),
 }));
 
+vi.mock("../webservice.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../webservice.js")>()),
+  putMouseEvents: vi.fn(),
+  putMouseWheel: vi.fn(),
+}));
+
+vi.mock("./display.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./display.js")>()),
+  screenshotContent: vi.fn(),
+}));
+
+import { execFile } from "node:child_process";
 import { vboxManage } from "../vbox.js";
+import { putMouseEvents, putMouseWheel } from "../webservice.js";
+import { screenshotContent } from "./display.js";
 import { registerInputTools } from "./input.js";
 
 const mockVboxManage = vi.mocked(vboxManage);
+const mockPutMouseEvents = vi.mocked(putMouseEvents);
+const mockPutMouseWheel = vi.mocked(putMouseWheel);
+const mockScreenshotContent = vi.mocked(screenshotContent);
+const mockExecFile = vi.mocked(execFile);
 
 let toolHandlers: Map<string, Function>;
 
@@ -148,5 +166,101 @@ describe("vm_keyboard_type", () => {
     mockVboxManage.mockResolvedValue("");
     const result = await callTool("vm_keyboard_type", { vm: "TestVM", text: "hello", chunkSize: 50, delayMs: 0 });
     expect(result.content[0].text).toContain("5 characters");
+  });
+});
+
+describe("screenshotAfterMs", () => {
+  const picture = [
+    { type: "image" as const, data: "cGljdHVyZQ==", mimeType: "image/png" },
+    { type: "text" as const, text: "Screenshot: 640x480 pixels." },
+  ];
+
+  beforeEach(() => {
+    mockVboxManage.mockResolvedValue("");
+    mockPutMouseEvents.mockResolvedValue(undefined);
+    mockPutMouseWheel.mockResolvedValue(undefined);
+    mockScreenshotContent.mockResolvedValue(picture);
+  });
+
+  it("is not taken unless asked for", async () => {
+    const result = await callTool("vm_mouse_click", { vm: "TestVM", x: 5, y: 6, button: "left", doubleClick: false });
+    expect(result.content).toEqual([{ type: "text", text: "Clicked left at (5, 6)" }]);
+    expect(mockScreenshotContent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["vm_keyboard_scancode", { keys: "enter", count: 1, delayMs: 0 }],
+    ["vm_keyboard_type", { text: "hello", chunkSize: 50, delayMs: 0 }],
+    ["vm_mouse_click", { x: 5, y: 6, button: "left", doubleClick: false }],
+    ["vm_mouse_move", { x: 5, y: 6 }],
+    ["vm_mouse_scroll", { clicks: 2 }],
+    ["vm_mouse_drag", { fromX: 1, fromY: 2, toX: 3, toY: 4, button: "left", steps: 2 }],
+  ])("%s answers with what it did and then the screen", async (name, params) => {
+    const result = await callTool(name, { vm: "TestVM", ...params, screenshotAfterMs: 0, maxWidth: 640 });
+    expect(result.isError).toBeUndefined();
+    expect(result.content).toHaveLength(3);
+    expect(result.content[0].type).toBe("text");
+    expect(result.content.slice(1)).toEqual(picture);
+    expect(mockScreenshotContent).toHaveBeenCalledWith("TestVM", 640);
+  });
+
+  it("waits that long before it looks", async () => {
+    vi.useFakeTimers();
+    try {
+      const promise = callTool("vm_keyboard_scancode", { vm: "TestVM", keys: "enter", count: 1, delayMs: 0, screenshotAfterMs: 800 });
+      await vi.advanceTimersByTimeAsync(799);
+      expect(mockScreenshotContent).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await promise;
+      expect(mockScreenshotContent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not turn an input that went through into an error when the screenshot fails", async () => {
+    mockScreenshotContent.mockRejectedValue(new Error("Machine is not running"));
+    const result = await callTool("vm_keyboard_scancode", { vm: "TestVM", keys: "enter", count: 1, delayMs: 0, screenshotAfterMs: 0 });
+    expect(result.isError).toBeUndefined();
+    expect(result.content).toEqual([
+      { type: "text", text: 'Sent "enter" x1 (scancodes: 1c 9c)\nThe screenshot afterwards failed: Machine is not running' },
+    ]);
+  });
+
+  it("is not taken after an input that failed", async () => {
+    mockPutMouseEvents.mockRejectedValue(new Error("no absolute pointing device"));
+    const result = await callTool("vm_mouse_move", { vm: "TestVM", x: 5, y: 6, screenshotAfterMs: 0 });
+    expect(result.isError).toBe(true);
+    expect(mockScreenshotContent).not.toHaveBeenCalled();
+  });
+});
+
+describe("maxWidth on the mouse tools", () => {
+  beforeEach(() => {
+    mockPutMouseEvents.mockResolvedValue(undefined);
+    mockPutMouseWheel.mockResolvedValue(undefined);
+  });
+
+  it.each([
+    ["vm_mouse_click", { x: 5, y: 6, button: "left", doubleClick: false }],
+    ["vm_mouse_move", { x: 5, y: 6 }],
+    ["vm_mouse_scroll", { clicks: 2, x: 5, y: 6 }],
+    ["vm_mouse_drag", { fromX: 1, fromY: 2, toX: 3, toY: 4, button: "left", steps: 2 }],
+  ])("%s sends its coordinates as pixels of an image that wide", async (name, params) => {
+    await callTool(name, { vm: "TestVM", ...params, maxWidth: 800 });
+    expect(mockPutMouseEvents.mock.calls[0][3]).toBe(800);
+  });
+
+  it("sends coordinates of a full-size screenshot as they are", async () => {
+    await callTool("vm_mouse_click", { vm: "TestVM", x: 5, y: 6, button: "left", doubleClick: false });
+    expect(mockPutMouseEvents.mock.calls[0][3]).toBeUndefined();
+  });
+
+  it("does not fall back to the Python helper, which cannot scale", async () => {
+    mockPutMouseEvents.mockRejectedValue(new Error("could not start the VirtualBox web service"));
+    const result = await callTool("vm_mouse_click", { vm: "TestVM", x: 5, y: 6, button: "left", doubleClick: false, maxWidth: 800 });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe("Mouse click failed: could not start the VirtualBox web service");
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 });
