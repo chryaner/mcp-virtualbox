@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { vboxManage, formatError } from "../vbox.js";
 import { resolveScancodes, getAvailableKeys } from "../scancodes.js";
 import { config } from "../types.js";
-import { MOUSE_BUTTONS, putMouseEvents, putMouseWheel, type MouseButton, type MouseEvent } from "../webservice.js";
+import { MOUSE_BUTTONS, MOUSE_EVENT_GAP_MS, putMouseEvents, putMouseWheel, type MouseButton, type MouseEvent } from "../webservice.js";
 
 export function registerInputTools(server: McpServer) {
   server.tool(
@@ -164,12 +164,12 @@ export function registerInputTools(server: McpServer) {
       toX: z.number().describe("X coordinate to release at (pixels from left)"),
       toY: z.number().describe("Y coordinate to release at (pixels from top)"),
       button: z.enum(["left", "right", "middle"]).default("left").describe("Mouse button to hold"),
-      steps: z.number().int().min(1).max(100).default(10).describe("Intermediate positions the pointer passes through. Programs that track a drag ignore a pointer that jumps straight to the end."),
+      steps: z.number().int().min(1).max(100).default(10).describe(`Intermediate positions the pointer passes through, ${MOUSE_EVENT_GAP_MS} ms apart. Programs that track a drag ignore a pointer that jumps straight to the end.`),
     },
     { title: "Drag with the mouse", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, fromX, fromY, toX, toY, button, steps }) => {
       try {
-        await putMouseEvents(vm, dragEvents(fromX, fromY, toX, toY, button, steps), 20);
+        await putMouseEvents(vm, dragEvents(fromX, fromY, toX, toY, button, steps));
         return { content: [{ type: "text", text: `Dragged ${button} from (${fromX}, ${fromY}) to (${toX}, ${toY})` }] };
       } catch (e) {
         return { content: [{ type: "text", text: `Mouse drag failed: ${formatError(e)}` }], isError: true };
