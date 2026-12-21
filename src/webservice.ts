@@ -361,21 +361,14 @@ export function withDisplay<T>(vm: string, fn: (display: Display) => Promise<T>)
 
 // ---- the mouse -----------------------------------------------------------
 
-// How long a button has to stay down, or up, for the guest to notice. Measured
-// against a Linux guest: with 50 ms between a press and its release half the
-// clicks arrived as a move with no button at all, with 100 ms every one did.
-export const BUTTON_SETTLE_MS = 120;
-
-// The pause before event i: a change of button state gets the full settle
-// time before it and after it, a pointer that only moves can go as fast as
-// asked. After it too, because a guest that is still taking in a press drops
-// the moves that follow at once: on a slow host a drag lost its first four
-// positions of six, the ones sent within 100 ms of the press.
-export function pauseBefore(events: MouseEvent[], i: number, gapMs: number): number {
-  if (i === 0) return 0;
-  const changesButtons = (j: number) => j > 0 && events[j].buttons !== events[j - 1].buttons;
-  return changesButtons(i) || changesButtons(i - 1) ? Math.max(gapMs, BUTTON_SETTLE_MS) : gapMs;
-}
+// How far apart two mouse events have to be for the guest to get both. The
+// tablet VirtualBox emulates keeps one state, not a queue: an event waits
+// there until the guest asks for a report, and the next event replaces it,
+// button included. A Linux guest asked up to 165 ms after its last report,
+// so two gaps in a row have to be longer than that. Drags of six positions,
+// by gap: at 20 ms half of them kept two, at 80 ms one in fifteen lost one,
+// from 100 ms up none of 45 lost any.
+export const MOUSE_EVENT_GAP_MS = 120;
 
 // Hands fn a function that calls a method on the VM's mouse, and the VM's
 // screen beside it.
@@ -392,11 +385,10 @@ function withMouse<T>(
   });
 }
 
-// Sends absolute mouse states in order, pausing between them so the guest
-// sees separate events rather than one. With maxWidth the positions are
-// pixels of a screenshot taken with that maxWidth, and are scaled back to
-// the screen.
-export async function putMouseEvents(vm: string, events: MouseEvent[], gapMs = 20, maxWidth?: number): Promise<void> {
+// Sends absolute mouse states in order, far enough apart that the guest gets
+// every one. With maxWidth the positions are pixels of a screenshot taken
+// with that maxWidth, and are scaled back to the screen.
+export async function putMouseEvents(vm: string, events: MouseEvent[], maxWidth?: number): Promise<void> {
   await withMouse(vm, async (mouse, display) => {
     if ((await mouse("IMouse_getAbsoluteSupported", [])) === "false") {
       throw new Error(
@@ -415,8 +407,7 @@ export async function putMouseEvents(vm: string, events: MouseEvent[], gapMs = 2
       });
     }
     for (let i = 0; i < events.length; i++) {
-      const pause = pauseBefore(events, i, gapMs);
-      if (pause > 0) await sleep(pause);
+      if (i > 0) await sleep(MOUSE_EVENT_GAP_MS);
       const ev = onScreen(events[i]);
       await mouse("IMouse_putMouseEventAbsolute", [
         ["x", apiCoordinate(ev.x)],

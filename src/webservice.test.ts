@@ -2,9 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   apiCoordinate,
   authSimpleHash,
-  BUTTON_SETTLE_MS,
   parseSoapResponse,
-  pauseBefore,
   registeredUserPids,
   scaledSize,
   screenCoordinate,
@@ -121,34 +119,6 @@ describe("screenCoordinate", () => {
 describe("authSimpleHash", () => {
   it("is the SHA-256 of the password in hex, as VBoxAuthSimple stores it", () => {
     expect(authSimpleHash("secret")).toBe("2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b");
-  });
-});
-
-describe("pauseBefore", () => {
-  const at = (buttons: number) => ({ x: 1, y: 1, buttons });
-
-  it("does not wait before the first event", () => {
-    expect(pauseBefore([at(0), at(1)], 0, 20)).toBe(0);
-  });
-
-  it("gives a press and a release time to register", () => {
-    const click = [at(0), at(1), at(0)];
-    expect(pauseBefore(click, 1, 20)).toBe(BUTTON_SETTLE_MS);
-    expect(pauseBefore(click, 2, 20)).toBe(BUTTON_SETTLE_MS);
-  });
-
-  it("lets a pointer that only moves go as fast as asked", () => {
-    expect(pauseBefore([at(1), at(1), at(1)], 2, 20)).toBe(20);
-    expect(pauseBefore([at(0), at(0)], 1, 0)).toBe(0);
-  });
-
-  it("holds the first move of a drag back until the press has registered", () => {
-    const drag = [at(0), at(1), at(1), at(1), at(0)];
-    expect(drag.map((_, i) => pauseBefore(drag, i, 20))).toEqual([0, BUTTON_SETTLE_MS, BUTTON_SETTLE_MS, 20, BUTTON_SETTLE_MS]);
-  });
-
-  it("never shortens a longer gap", () => {
-    expect(pauseBefore([at(0), at(1)], 1, 500)).toBe(500);
   });
 });
 

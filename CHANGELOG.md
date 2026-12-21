@@ -76,7 +76,7 @@ Tools that did not work at all:
 The mouse:
 
 - `vm_mouse_click` lost about half its clicks on a Linux guest: the press and the release were
-  50 ms apart, and the guest saw the pointer move with no button at all. Button changes are now
+  50 ms apart, and the guest saw the pointer move with no button at all. Mouse events are now
   120 ms apart; 18 of 18 clicks arrived in the same test.
 - `vm_mouse_click` clicked one pixel up and to the left of the screenshot pixel asked for.
 

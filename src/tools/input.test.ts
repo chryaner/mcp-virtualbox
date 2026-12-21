@@ -248,12 +248,12 @@ describe("maxWidth on the mouse tools", () => {
     ["vm_mouse_drag", { fromX: 1, fromY: 2, toX: 3, toY: 4, button: "left", steps: 2 }],
   ])("%s sends its coordinates as pixels of an image that wide", async (name, params) => {
     await callTool(name, { vm: "TestVM", ...params, maxWidth: 800 });
-    expect(mockPutMouseEvents.mock.calls[0][3]).toBe(800);
+    expect(mockPutMouseEvents.mock.calls[0][2]).toBe(800);
   });
 
   it("sends coordinates of a full-size screenshot as they are", async () => {
     await callTool("vm_mouse_click", { vm: "TestVM", x: 5, y: 6, button: "left", doubleClick: false });
-    expect(mockPutMouseEvents.mock.calls[0][3]).toBeUndefined();
+    expect(mockPutMouseEvents.mock.calls[0][2]).toBeUndefined();
   });
 
   it("does not fall back to the Python helper, which cannot scale", async () => {

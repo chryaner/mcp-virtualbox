@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { vboxManage, formatError } from "../vbox.js";
 import { resolveScancodes, getAvailableKeys } from "../scancodes.js";
 import { config } from "../types.js";
-import { MOUSE_BUTTONS, putMouseEvents, putMouseWheel, type MouseButton, type MouseEvent } from "../webservice.js";
+import { MOUSE_BUTTONS, MOUSE_EVENT_GAP_MS, putMouseEvents, putMouseWheel, type MouseButton, type MouseEvent } from "../webservice.js";
 import { maxWidthSchema, screenshotContent } from "./display.js";
 
 // Every input tool can hand back what the screen shows afterwards, which
@@ -125,7 +125,7 @@ export function registerInputTools(server: McpServer) {
     async ({ vm, x, y, button, doubleClick, maxWidth, screenshotAfterMs }) => {
       const clicked = `Clicked ${button} at (${x}, ${y})${doubleClick ? " (double)" : ""}`;
       try {
-        await putMouseEvents(vm, clickEvents(x, y, button, doubleClick), undefined, maxWidth);
+        await putMouseEvents(vm, clickEvents(x, y, button, doubleClick), maxWidth);
       } catch (e) {
         // The web service ships with VirtualBox, so this is the rare
         // installation without it, or one where it will not start. The Python
@@ -157,7 +157,7 @@ export function registerInputTools(server: McpServer) {
     { title: "Move the mouse pointer", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ vm, x, y, maxWidth, screenshotAfterMs }) => {
       try {
-        await putMouseEvents(vm, [{ x, y, buttons: 0 }], undefined, maxWidth);
+        await putMouseEvents(vm, [{ x, y, buttons: 0 }], maxWidth);
       } catch (e) {
         return { content: [{ type: "text", text: `Mouse move failed: ${formatError(e)}` }], isError: true };
       }
@@ -182,7 +182,7 @@ export function registerInputTools(server: McpServer) {
         return { content: [{ type: "text", text: "Error: give both x and y to aim the scroll, or neither." }], isError: true };
       }
       try {
-        if (x !== undefined && y !== undefined) await putMouseEvents(vm, [{ x, y, buttons: 0 }], undefined, maxWidth);
+        if (x !== undefined && y !== undefined) await putMouseEvents(vm, [{ x, y, buttons: 0 }], maxWidth);
         await putMouseWheel(vm, clicks);
       } catch (e) {
         return { content: [{ type: "text", text: `Mouse scroll failed: ${formatError(e)}` }], isError: true };
@@ -202,14 +202,14 @@ export function registerInputTools(server: McpServer) {
       toX: z.number().describe("X coordinate to release at (pixels from left)"),
       toY: z.number().describe("Y coordinate to release at (pixels from top)"),
       button: z.enum(["left", "right", "middle"]).default("left").describe("Mouse button to hold"),
-      steps: z.number().int().min(1).max(100).default(10).describe("Intermediate positions the pointer passes through. Programs that track a drag ignore a pointer that jumps straight to the end."),
+      steps: z.number().int().min(1).max(100).default(10).describe(`Intermediate positions the pointer passes through, ${MOUSE_EVENT_GAP_MS} ms apart. Programs that track a drag ignore a pointer that jumps straight to the end.`),
       maxWidth: mouseMaxWidth,
       screenshotAfterMs,
     },
     { title: "Drag with the mouse", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, fromX, fromY, toX, toY, button, steps, maxWidth, screenshotAfterMs }) => {
       try {
-        await putMouseEvents(vm, dragEvents(fromX, fromY, toX, toY, button, steps), 20, maxWidth);
+        await putMouseEvents(vm, dragEvents(fromX, fromY, toX, toY, button, steps), maxWidth);
       } catch (e) {
         return { content: [{ type: "text", text: `Mouse drag failed: ${formatError(e)}` }], isError: true };
       }
