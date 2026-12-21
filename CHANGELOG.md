@@ -8,6 +8,14 @@ thirteen bugs, most of them tools that had never worked on VirtualBox 7.
 ### Added
 
 - `vm_mouse_move`, `vm_mouse_scroll` and `vm_mouse_drag`: hover, turn the wheel, and press-move-release.
+- `vm_wait_for_screen` waits until the screen has stopped changing, or until it changes, and
+  returns a screenshot. It replaces guessing how long an installer step takes.
+- `vm_screenshot` says how large the image is, and takes `maxWidth` to return a smaller one,
+  scaled inside VirtualBox. The mouse tools take the same `maxWidth` and then read their
+  coordinates as pixels of that smaller image. A screenshot larger than a model accepts is scaled
+  down on its way to the model, and every click computed from it lands in the wrong place.
+- The keyboard and mouse tools take `screenshotAfterMs` and return the screen that long after the
+  input, which halves the calls of a vision loop.
 - `vm_install_guide` ends with a section on what goes wrong with any guest and what to do about it.
 - `vm_exec_ssh` takes `privateKeyPath`, the path of a key file on the host, and a `passphrase`.
   With only `privateKey` the assistant had to read the key into the conversation to pass it on.
@@ -98,7 +106,7 @@ Smaller:
 - CI on Linux, Windows and macOS with Node 20, 22 and 24: build, unit tests, and a smoke test that
   starts the built server and speaks MCP to it. A second job installs the packed tarball on Node 18
   and starts it, and a third fails on any high-severity advisory.
-- `npm run e2e` drives 31 of the 33 tools through MCP against a real VirtualBox: it creates a VM,
+- `npm run e2e` drives 32 of the 34 tools through MCP against a real VirtualBox: it creates a VM,
   boots Ubuntu, and checks each tool's effect inside the guest. It runs on a Linux runner weekly
   and on pull requests that touch the server. `npm run e2e:windows` does the same against an
   installed Windows guest.

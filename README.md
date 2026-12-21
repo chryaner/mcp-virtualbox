@@ -37,7 +37,7 @@ Bring your own installer ISO. Tell the assistant where it is and what to install
 
 ## What it does
 
-33 tools, used in two ways:
+34 tools, used in two ways:
 
 1. **Vision loop.** Take a screenshot, read the screen, send keys and mouse events, repeat. It works with any operating system, any installer and any GUI, because it needs nothing inside the guest.
 2. **Text mode.** Once the guest runs, execute commands in it over SSH, WinRM or VirtualBox Guest Additions, which is faster and exact.
@@ -48,6 +48,7 @@ vm_attach_media(iso)                     -> installer in the drive
 vm_install_guide("xp")                   -> the steps, and the traps
 vm_screenshot()                          -> the assistant sees "Welcome to Setup"
 vm_keyboard_scancode("enter")            -> and presses Enter
+vm_wait_for_screen()                     -> the next screen, once it has finished drawing
   ... until installed ...
 vm_guest_exec("cmd.exe", ["/c", "dir"])  -> text from here on
 ```
@@ -57,13 +58,19 @@ vm_guest_exec("cmd.exe", ["/c", "dir"])  -> text from here on
 | Category | Tools |
 |----------|-------|
 | **Lifecycle** (15) | `vm_list` `vm_info` `vm_create` `vm_start` `vm_stop` `vm_delete` `vm_pause` `vm_resume` `vm_reset` `vm_attach_media` `vm_snapshot` `vm_modify` `vm_list_ostypes` `vm_shared_folder_add` `vm_shared_folder_remove` |
-| **Display** (2) | `vm_screenshot` `vm_screen_info` |
+| **Display** (3) | `vm_screenshot` `vm_wait_for_screen` `vm_screen_info` |
 | **Input** (6) | `vm_keyboard_scancode` `vm_keyboard_type` `vm_mouse_click` `vm_mouse_move` `vm_mouse_scroll` `vm_mouse_drag` |
 | **Guest Control** (3) | `vm_guest_exec` `vm_guest_copy_to` `vm_guest_copy_from` |
 | **Network** (6) | `vm_exec_ssh` `vm_exec_winrm` `vm_get_guest_ip` `vm_wait_for_guest_additions` `vm_wait_for_network` `vm_add_nat_port_forward` |
 | **Knowledge** (1) | `vm_install_guide` |
 
-Mouse coordinates are screenshot pixels: `(0, 0)` is the top-left corner of what `vm_screenshot` returns.
+Mouse coordinates are screenshot pixels: `(0, 0)` is the top-left corner of what `vm_screenshot` returns. Every screenshot comes with its size in pixels.
+
+Three things keep the vision loop short:
+
+- **`maxWidth`** on `vm_screenshot` returns a smaller image, scaled inside VirtualBox. Pass the same `maxWidth` to a mouse tool and it takes coordinates in that image. Use it for a screen larger than your model accepts: an image that gets scaled on its way to the model puts every click in the wrong place.
+- **`screenshotAfterMs`** on the keyboard and mouse tools returns the screen a moment after the input, in the same call.
+- **`vm_wait_for_screen`** waits until the screen has stopped changing, or until it changes, and returns it. No guessing how long a step takes.
 
 ## What has been tested
 
@@ -78,6 +85,7 @@ Every row is checked by its effect inside the guest, not by the tool saying it w
 | Keyboard | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Mouse click | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Mouse move, scroll, drag | ✅ | · | · | · | · |
+| Scaled screenshot and clicks on it, wait for screen, screenshot after input | ✅ | · | ✅ | · | · |
 | Guest Additions: wait, network, IP | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Guest exec, copy to and from | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Shared folder | ✅ | ❌ | ❌ | ❌ | · |
@@ -89,6 +97,7 @@ Every row is checked by its effect inside the guest, not by the tool saying it w
 
 - **Ubuntu** runs on every pull request that touches the server ([`e2e.yml`](.github/workflows/e2e.yml), `test/e2e.mjs`) on a Linux host with VirtualBox 7.2.22, and was run by hand on a Windows 11 host with 7.2.0.
 - **Windows 11, 10 and 7** were run by hand with `test/e2e-windows.mjs` on a Windows 11 host with VirtualBox 7.2.0, against installed guests.
+- **Scaled screenshots and waiting for the screen on Windows 10** were checked by hand, outside `test/e2e-windows.mjs`: a click at a pixel of a 640-wide screenshot of a 1024x768 desktop opened the Start menu, and `vm_wait_for_screen` saw the desktop settle and change.
 - **Windows XP** was installed and operated through the vision loop by hand, on version 1.0.
 - **Shared folder on Windows guests:** VirtualBox shows the share attached, and the guest answers "the network name cannot be found". Not understood yet.
 - **macOS hosts:** the unit tests run there; nothing has driven a real VM.

@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "mcp-virtualbox",
-      "description": "VirtualBox MCP server - 33 tools for full VM control via vision loop and text mode",
+      "description": "VirtualBox MCP server - 34 tools for full VM control via vision loop and text mode",
       "version": "1.1.0",
       "homepage": "https://github.com/chryaner/mcp-virtualbox",
       "repository": "https://github.com/chryaner/mcp-virtualbox",
