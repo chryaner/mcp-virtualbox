@@ -105,7 +105,7 @@ This is the most critical file. Rules:
 4. **Legacy OS detection** - vm_create auto-detects XP/2000/98/DOS and uses IDE instead of SATA (no AHCI drivers)
 5. **OS-aware defaults** - RAM/CPU/disk auto-selected based on OS type
 6. **PS/2 scancode table** - full Set 1 map with combo support (`ctrl+alt+delete`)
-7. **Mouse via the VirtualBox web service** - VBoxManage has no CLI mouse command, so `src/webservice.ts` starts `vboxwebsrv` (it ships with every VirtualBox) on a loopback port with a per-process password and sends SOAP calls to `IMouse`. Button changes are spaced 120 ms apart: at 50 ms a Linux guest dropped half the clicks
+7. **Mouse via the VirtualBox web service** - VBoxManage has no CLI mouse command, so `src/webservice.ts` starts `vboxwebsrv` (it ships with every VirtualBox) on a loopback port with a per-process password and sends SOAP calls to `IMouse`. Mouse events are spaced 120 ms apart: the emulated tablet keeps only its latest state until the guest asks for a report, and at 50 ms a Linux guest dropped half the clicks
 8. **WinRM without dependency** - raw SOAP/XML POST to port 5985 with Basic auth
 9. **Install guides as a tool** - `vm_install_guide` returns step-by-step instructions with gotchas so the AI agent doesn't repeat known mistakes
 
