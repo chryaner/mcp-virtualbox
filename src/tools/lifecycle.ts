@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { vboxManage, parseVMList, parseMachineReadable, formatError } from "../vbox.js";
 
@@ -134,6 +135,67 @@ export function registerLifecycleTools(server: McpServer) {
         : "Storage: SATA for HDD, IDE for DVD. Attach ISO to IDE port 0.";
 
       return { content: [{ type: "text", text: `VM "${name}" created successfully.\nOS: ${osTypeId}, RAM: ${finalMemory}MB, CPUs: ${finalCpus}, Disk: ${finalDisk}MB\nUSB tablet mouse enabled for absolute positioning.\n${storageNote}` }] };
+    },
+  );
+
+  server.tool(
+    "vm_clone",
+    "Clone a VM into a new one with its own name and UUID. A full clone (the default) copies every disk and can take minutes; a running VM can only be cloned from a snapshot. A linked clone takes seconds: its disks hold only what changes from a snapshot of the source, so it needs snapshotName, and it has to be deleted before that snapshot or the source VM. The clone has the source's settings, NAT port forwards included: when two running VMs forward the same host port, only the one started first gets it. Returns the new VM's name and UUID.",
+    {
+      vm: z.string().describe("Name or UUID of the VM to clone"),
+      name: z.string().describe("Name for the new VM"),
+      snapshotName: z.string().optional().describe("Clone the VM as it was at this snapshot, not as it is now. A clone of a snapshot taken while the VM was running starts by resuming from that moment"),
+      linked: z.boolean().default(false).describe("Make a linked clone instead of a full copy. Needs snapshotName"),
+      keepMacs: z.boolean().default(false).describe("Keep the source's MAC addresses instead of generating new ones. A guest whose network settings name the card's address, as an Ubuntu cloud image's do, boots without network on a new one. Two VMs on one network (bridged, internal) must not share an address; with NAT each VM has a network of its own"),
+    },
+    { title: "Clone a VM", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    async ({ vm, name, snapshotName, linked, keepMacs }) => {
+      if (linked && !snapshotName) {
+        return { content: [{ type: "text", text: "A linked clone is made from a snapshot: pass snapshotName. Take one first with vm_snapshot if the VM has none." }], isError: true };
+      }
+      // VirtualBox's own error for this is about media it failed to lock.
+      const state = snapshotName ? "" : await vmState(vm);
+      if (state === "running" || state === "paused") {
+        return { content: [{ type: "text", text: `VM "${vm}" is ${state}: only a snapshot of it can be cloned. Take one with vm_snapshot and pass snapshotName, or stop the VM first.` }], isError: true };
+      }
+      // Chosen here rather than read back by name: a name need not be unique.
+      const uuid = randomUUID();
+      const args = ["clonevm", vm, "--name", name, "--uuid", uuid, "--register"];
+      if (snapshotName) args.push("--snapshot", snapshotName);
+      const options = [linked && "link", keepMacs && "keepallmacs"].filter(Boolean);
+      if (options.length) args.push("--options", options.join(","));
+      await vboxManage(...args);
+      return { content: [{ type: "text", text: JSON.stringify({ name, uuid }, null, 2) }] };
+    },
+  );
+
+  server.tool(
+    "vm_import",
+    "Import a virtual appliance (.ova or .ovf file) as a new VM, with new MAC addresses for its network cards. A large disk takes minutes. An appliance can hold more than one VM: all of them are imported, and name, cpus and memoryMB go to the first. Returns the name and UUID of every VM created.",
+    {
+      path: z.string().describe("Path on the host to the .ova or .ovf file"),
+      name: z.string().optional().describe("Name for the VM (default: the appliance's own, with a number added if a VM already has it)"),
+      cpus: z.number().optional().describe("Number of CPUs (default: the appliance's own)"),
+      memoryMB: z.number().optional().describe("RAM in MB (default: the appliance's own)"),
+    },
+    { title: "Import an appliance", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    async ({ path, name, cpus, memoryMB }) => {
+      const before = parseVMList(await vboxManage("list", "vms"));
+      // VirtualBox can report a taken name as a disk file it could not create.
+      if (name && before.some(v => v.name === name)) {
+        return { content: [{ type: "text", text: `A VM named "${name}" already exists: import under another name.` }], isError: true };
+      }
+      const first: string[] = [];
+      if (name) first.push("--vmname", name);
+      if (cpus !== undefined) first.push("--cpus", String(cpus));
+      if (memoryMB !== undefined) first.push("--memory", String(memoryMB));
+      // VBoxManage takes these only after --vsys, the number of the VM they are for.
+      await vboxManage("import", path, ...(first.length ? ["--vsys", "0", ...first] : []));
+      // The name is VirtualBox's choice when none was given, and there can be
+      // several VMs: what was imported is what is registered now and was not before.
+      const known = new Set(before.map(v => v.uuid));
+      const created = parseVMList(await vboxManage("list", "vms")).filter(v => !known.has(v.uuid));
+      return { content: [{ type: "text", text: JSON.stringify(created, null, 2) }] };
     },
   );
 

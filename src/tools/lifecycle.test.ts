@@ -168,6 +168,71 @@ describe("vm_create", () => {
   });
 });
 
+describe("vm_clone", () => {
+  it("makes a full clone and returns the UUID it gave it", async () => {
+    mockVboxManage.mockResolvedValue("");
+    mockParseMachineReadable.mockReturnValue({ VMState: "poweroff" });
+    const result = await callTool("vm_clone", { vm: "Source", name: "Copy", linked: false, keepMacs: false });
+    const answer = JSON.parse(result.content[0].text);
+    expect(answer.name).toBe("Copy");
+    expect(answer.uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(mockVboxManage).toHaveBeenLastCalledWith("clonevm", "Source", "--name", "Copy", "--uuid", answer.uuid, "--register");
+  });
+
+  it("makes a linked clone of a snapshot, whatever the VM's state, with the same MAC addresses when asked", async () => {
+    mockVboxManage.mockResolvedValue("");
+    await callTool("vm_clone", { vm: "Source", name: "Copy", snapshotName: "base", linked: true, keepMacs: true });
+    expect(mockVboxManage).toHaveBeenCalledTimes(1);
+    expect(mockVboxManage.mock.calls[0].slice(-4)).toEqual(["--snapshot", "base", "--options", "link,keepallmacs"]);
+  });
+
+  it("refuses a linked clone without a snapshot, and says what it needs", async () => {
+    const result = await callTool("vm_clone", { vm: "Source", name: "Copy", linked: true, keepMacs: false });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("pass snapshotName");
+    expect(mockVboxManage).not.toHaveBeenCalled();
+  });
+
+  it.each(["running", "paused"])("refuses to clone a %s VM as it is, and says what to do", async (state) => {
+    mockVboxManage.mockResolvedValue("");
+    mockParseMachineReadable.mockReturnValue({ VMState: state });
+    const result = await callTool("vm_clone", { vm: "Source", name: "Copy", linked: false, keepMacs: false });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain(`is ${state}: only a snapshot of it can be cloned`);
+    expect(mockVboxManage.mock.calls).toEqual([["showvminfo", "Source", "--machinereadable"]]);
+  });
+});
+
+describe("vm_import", () => {
+  const old = { name: "Old", uuid: "u1" };
+
+  it("returns the VMs that were not there before", async () => {
+    mockVboxManage.mockResolvedValue("");
+    mockParseVMList
+      .mockReturnValueOnce([old])
+      .mockReturnValueOnce([old, { name: "Appliance 1", uuid: "u2" }, { name: "Second", uuid: "u3" }]);
+    const result = await callTool("vm_import", { path: "C:\\a.ova" });
+    expect(mockVboxManage).toHaveBeenCalledWith("import", "C:\\a.ova");
+    expect(JSON.parse(result.content[0].text)).toEqual([{ name: "Appliance 1", uuid: "u2" }, { name: "Second", uuid: "u3" }]);
+  });
+
+  it("gives name, CPUs and memory to the appliance's first VM", async () => {
+    mockVboxManage.mockResolvedValue("");
+    mockParseVMList.mockReturnValue([old]);
+    await callTool("vm_import", { path: "/a.ovf", name: "New", cpus: 2, memoryMB: 1024 });
+    expect(mockVboxManage).toHaveBeenCalledWith("import", "/a.ovf", "--vsys", "0", "--vmname", "New", "--cpus", "2", "--memory", "1024");
+  });
+
+  it("refuses a name that is taken, before importing anything", async () => {
+    mockVboxManage.mockResolvedValue("");
+    mockParseVMList.mockReturnValue([old]);
+    const result = await callTool("vm_import", { path: "/a.ova", name: "Old" });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('"Old" already exists');
+    expect(mockVboxManage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("vm_start", () => {
   it("starts VM headless by default", async () => {
     mockVboxManage.mockResolvedValue("");
