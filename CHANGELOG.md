@@ -19,6 +19,11 @@ thirteen bugs, most of them tools that had never worked on VirtualBox 7.
 - `vm_install_guide` ends with a section on what goes wrong with any guest and what to do about it.
 - `vm_exec_ssh` takes `privateKeyPath`, the path of a key file on the host, and a `passphrase`.
   With only `privateKey` the assistant had to read the key into the conversation to pass it on.
+- `vm_clone` copies a VM under a new name. A linked clone takes seconds and holds only what
+  changes from a snapshot of the source; made from a snapshot of a running VM, it starts by
+  resuming that guest instead of booting. A guest set up once can be handed out many times.
+- `vm_import` turns an `.ova` or `.ovf` appliance into a VM, with the name, CPUs and memory asked
+  for. Both tools answer with the new VM's name and UUID.
 - Every tool carries MCP annotations: a title, whether it only reads, and whether what it changes
   can be destructive. A client can let `vm_screenshot`, `vm_list` or `vm_wait_for_network` through
   without asking, and ask before `vm_delete`.
@@ -106,7 +111,7 @@ Smaller:
 - CI on Linux, Windows and macOS with Node 20, 22 and 24: build, unit tests, and a smoke test that
   starts the built server and speaks MCP to it. A second job installs the packed tarball on Node 18
   and starts it, and a third fails on any high-severity advisory.
-- `npm run e2e` drives 32 of the 34 tools through MCP against a real VirtualBox: it creates a VM,
+- `npm run e2e` drives 34 of the 36 tools through MCP against a real VirtualBox: it creates a VM,
   boots Ubuntu, and checks each tool's effect inside the guest. It runs on a Linux runner weekly
   and on pull requests that touch the server. `npm run e2e:windows` does the same against an
   installed Windows guest.

@@ -21,7 +21,7 @@
 // The guest needs internet access to install its Guest Additions service.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -43,14 +43,16 @@ if (!DISK || !USER || !KEY_PATH) {
 }
 
 const VM = `mcp-e2e-${randomBytes(3).toString("hex")}`;
+// The other VMs this test makes, for a failed run to remove.
+const extras = [];
 const SSH_PORT = 42000 + Math.floor(Math.random() * 500);
 // Set inside the guest by this test, for Guest Additions logins, which
 // VirtualBox refuses for an account without a password.
 const GUEST_PASSWORD = process.env.E2E_GUEST_PASSWORD || "E2e-" + randomBytes(6).toString("hex");
 const privateKey = readFileSync(KEY_PATH, "utf8");
 const work = mkdtempSync(join(tmpdir(), "mcp-e2e-"));
-// The one VBoxManage call this test makes itself, to clone the boot disk:
-// found the same way the server finds it.
+// For the two VBoxManage calls this test makes itself, to clone the boot disk
+// and to export an appliance: found the same way the server finds it.
 const vboxManagePath =
   process.env.VBOXMANAGE_PATH ||
   [
@@ -114,8 +116,8 @@ function decodes(png) {
   }
 }
 
-async function info() {
-  return JSON.parse(textOf(await tool("vm_info", { vm: VM })));
+async function info(vm = VM) {
+  return JSON.parse(textOf(await tool("vm_info", { vm })));
 }
 
 // One command in the guest over SSH, through the tool under test. Returns the
@@ -500,7 +502,7 @@ PY`);
   await waitForBoot();
   check((await ssh("test -e /tmp/before-reset")).code !== 0, "the guest came back from a fresh boot");
 
-  begin("vm_stop, vm_snapshot: restore, delete");
+  begin("vm_stop, vm_snapshot: restore");
   await sshOK("touch ~/after-snapshot && sync");
   // vm_stop returns when the VM is off and unlocked: the restore that
   // follows at once would otherwise be refused.
@@ -510,10 +512,69 @@ PY`);
   await tool("vm_start", { vm: VM });
   await waitForBoot();
   check((await ssh("test -e ~/after-snapshot")).code !== 0, "restoring the snapshot rolled the disk back");
+
+  begin("vm_clone");
+  // A full clone copies the disks, so it is made of a VM with a small, empty one.
+  const SMALL = `${VM}-small`;
+  await tool("vm_create", { name: SMALL, osTypeId: OSTYPE, memoryMB: 256, cpus: 1, diskSizeMB: 16 });
+  extras.push(SMALL);
+  const original = await info(SMALL);
+  const full = JSON.parse(textOf(await tool("vm_clone", { vm: SMALL, name: `${SMALL}-copy` })));
+  extras.push(full.name);
+  let copy = await info(full.uuid);
+  check(full.name === `${SMALL}-copy` && copy.name === full.name, "a clone is registered under the name asked for and the UUID returned");
+  check(copy["SATA-0-0"] !== original["SATA-0-0"] && existsSync(copy["SATA-0-0"]), "a full clone has a disk file of its own");
+  check(copy.macaddress1 !== original.macaddress1, "and a network card address of its own");
+  await tool("vm_delete", { vm: full.uuid, deleteFiles: true });
+
+  // A linked clone, of the guest that is running. A snapshot of a running VM
+  // holds its memory too, so the clone does not boot: it carries on.
+  const CLONE = `${VM}-clone`;
+  const live = await server.call("vm_clone", { vm: VM, name: CLONE });
+  check(live.isError && textOf(live).includes("is running: only a snapshot of it can be cloned"), "a running VM is not cloned as it is: the tool asks for a snapshot");
+  const bootId = await sshOK("cat /proc/sys/kernel/random/boot_id");
+  await tool("vm_snapshot", { vm: VM, action: "take", snapshotName: "running" });
+  // The clone forwards the same host port, so the source makes way for it.
   await tool("vm_stop", { vm: VM, method: "poweroff" });
   check((await info()).VMState === "poweroff", "powered off");
+  const linked = JSON.parse(textOf(await tool("vm_clone", { vm: VM, name: CLONE, snapshotName: "running", linked: true, keepMacs: true })));
+  extras.push(CLONE);
+  copy = await info(linked.uuid);
+  check(copy.macaddress1 === vm.macaddress1, "asked to, a clone keeps the source's network card address");
+  const layer = statSync(copy["SATA-0-0"]).size;
+  const base = statSync(disk).size;
+  check(layer < base / 10, `a linked clone's disk file holds only what differs: ${Math.ceil(layer / 1024)} KB beside the source's ${Math.round(base / 2 ** 20)} MB`);
+  await tool("vm_start", { vm: CLONE });
+  await waitForSSH(120_000);
+  check((await sshOK("cat /proc/sys/kernel/random/boot_id")) === bootId, "started, a linked clone of the running guest answers on SSH, in the boot the snapshot was taken in");
+  await tool("vm_stop", { vm: CLONE, method: "poweroff" });
+
+  begin("vm_import");
+  const appliance = join(work, "small.ova");
+  await run(vboxManagePath, ["export", SMALL, "--output", appliance], { maxBuffer: 1 << 24 });
+  const IMPORTED = `${VM}-imported`;
+  const imported = JSON.parse(textOf(await tool("vm_import", { path: appliance, name: IMPORTED, cpus: 2, memoryMB: 384 })));
+  extras.push(...imported.map((v) => v.name));
+  check(imported.length === 1 && imported[0].name === IMPORTED, "an appliance is imported under the name asked for");
+  let got = await info(imported[0].uuid);
+  check(got.name === IMPORTED && got.cpus === "2" && got.memory === "384", "registered under the UUID returned, with the CPUs and memory asked for");
+  check(existsSync(got["SATA-0-0"] ?? ""), "and with its disk");
+  const taken = await server.call("vm_import", { path: appliance, name: IMPORTED });
+  check(taken.isError && textOf(taken).includes("already exists"), "a name that is taken is refused");
+  // SMALL still exists, so VirtualBox has to pick another name for its twin.
+  const twins = JSON.parse(textOf(await tool("vm_import", { path: appliance })));
+  extras.push(...twins.map((v) => v.name));
+  check(twins.length === 1 && twins[0].name !== SMALL, `without a name, the one VirtualBox chose is returned: "${twins[0]?.name}"`);
+  got = await info(twins[0].uuid);
+  check(got.name === twins[0].name && got.cpus === "1" && got.memory === "256", "with the appliance's own CPUs and memory");
+  for (const name of [twins[0].name, IMPORTED, SMALL]) await tool("vm_delete", { vm: name, deleteFiles: true });
+
+  begin("vm_snapshot: delete");
+  // "running" can go only when the clone made from it has.
+  await tool("vm_delete", { vm: CLONE, deleteFiles: true });
+  await tool("vm_snapshot", { vm: VM, action: "delete", snapshotName: "running" });
   await tool("vm_snapshot", { vm: VM, action: "delete", snapshotName: "fresh" });
-  check(textOf(await tool("vm_snapshot", { vm: VM, action: "list" })) === "No snapshots.", "snapshot deleted");
+  check(textOf(await tool("vm_snapshot", { vm: VM, action: "list" })) === "No snapshots.", "snapshots deleted");
   const missing = await server.call("vm_snapshot", { vm: VM, action: "restore" });
   check(missing.isError, "a snapshot action without a name is refused");
 
@@ -532,9 +593,11 @@ try {
   failed = true;
   console.error(`\nFAILED in "${step}": ${err.message}`);
   if (!process.env.E2E_KEEP) {
-    await server.call("vm_stop", { vm: VM, method: "poweroff" }).catch(() => {});
+    // A linked clone has to go before the VM it was cloned from.
+    const all = [...extras.reverse(), VM];
+    for (const vm of all) await server.call("vm_stop", { vm, method: "poweroff" }).catch(() => {});
     await sleep(3_000);
-    await server.call("vm_delete", { vm: VM, deleteFiles: true }).catch(() => {});
+    for (const vm of all) await server.call("vm_delete", { vm, deleteFiles: true }).catch(() => {});
   } else {
     console.error(`VM ${VM} kept for inspection (ssh port ${SSH_PORT}, guest password ${GUEST_PASSWORD})`);
   }

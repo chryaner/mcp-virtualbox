@@ -24,8 +24,8 @@ src/
 ├── scancodes.ts          # PS/2 Set 1 scancode lookup tables for keyboard input
 ├── types.ts              # Config, VBoxManage path auto-detection, shared interfaces
 └── tools/
-    ├── lifecycle.ts      # VM lifecycle: list, info, create, start, stop, delete, pause, resume, reset,
-    │                     #   attach_media, snapshot, modify, list_ostypes, shared_folder_add/remove
+    ├── lifecycle.ts      # VM lifecycle: list, info, create, clone, import, start, stop, delete, pause, resume,
+    │                     #   reset, attach_media, snapshot, modify, list_ostypes, shared_folder_add/remove
     ├── display.ts        # Vision: screenshot (→ base64 PNG), wait_for_screen, screen_info
     ├── input.ts          # Input: keyboard_scancode, keyboard_type, mouse_click, mouse_move,
     │                     #   mouse_scroll, mouse_drag
@@ -41,11 +41,11 @@ scripts/
 
 ---
 
-## Tool Categories (34 tools)
+## Tool Categories (36 tools)
 
 | Category | Count | Tools |
 |----------|-------|-------|
-| Lifecycle | 15 | vm_list, vm_info, vm_create, vm_start, vm_stop, vm_delete, vm_pause, vm_resume, vm_reset, vm_attach_media, vm_snapshot, vm_modify, vm_list_ostypes, vm_shared_folder_add, vm_shared_folder_remove |
+| Lifecycle | 17 | vm_list, vm_info, vm_create, vm_clone, vm_import, vm_start, vm_stop, vm_delete, vm_pause, vm_resume, vm_reset, vm_attach_media, vm_snapshot, vm_modify, vm_list_ostypes, vm_shared_folder_add, vm_shared_folder_remove |
 | Display | 3 | vm_screenshot, vm_wait_for_screen, vm_screen_info |
 | Input | 6 | vm_keyboard_scancode, vm_keyboard_type, vm_mouse_click, vm_mouse_move, vm_mouse_scroll, vm_mouse_drag |
 | Guest Control | 3 | vm_guest_exec, vm_guest_copy_to, vm_guest_copy_from |

@@ -37,7 +37,7 @@ Bring your own installer ISO. Tell the assistant where it is and what to install
 
 ## What it does
 
-34 tools, used in two ways:
+36 tools, used in two ways:
 
 1. **Vision loop.** Take a screenshot, read the screen, send keys and mouse events, repeat. It works with any operating system, any installer and any GUI, because it needs nothing inside the guest.
 2. **Text mode.** Once the guest runs, execute commands in it over SSH, WinRM or VirtualBox Guest Additions, which is faster and exact.
@@ -57,7 +57,7 @@ vm_guest_exec("cmd.exe", ["/c", "dir"])  -> text from here on
 
 | Category | Tools |
 |----------|-------|
-| **Lifecycle** (15) | `vm_list` `vm_info` `vm_create` `vm_start` `vm_stop` `vm_delete` `vm_pause` `vm_resume` `vm_reset` `vm_attach_media` `vm_snapshot` `vm_modify` `vm_list_ostypes` `vm_shared_folder_add` `vm_shared_folder_remove` |
+| **Lifecycle** (17) | `vm_list` `vm_info` `vm_create` `vm_clone` `vm_import` `vm_start` `vm_stop` `vm_delete` `vm_pause` `vm_resume` `vm_reset` `vm_attach_media` `vm_snapshot` `vm_modify` `vm_list_ostypes` `vm_shared_folder_add` `vm_shared_folder_remove` |
 | **Display** (3) | `vm_screenshot` `vm_wait_for_screen` `vm_screen_info` |
 | **Input** (6) | `vm_keyboard_scancode` `vm_keyboard_type` `vm_mouse_click` `vm_mouse_move` `vm_mouse_scroll` `vm_mouse_drag` |
 | **Guest Control** (3) | `vm_guest_exec` `vm_guest_copy_to` `vm_guest_copy_from` |
@@ -80,6 +80,7 @@ Every row is checked by its effect inside the guest, not by the tool saying it w
 |--|:--:|:--:|:--:|:--:|:--:|
 | Create, attach a disk, start, stop, delete | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Modify, pause, resume, reset, snapshots | ✅ | · | · | · | · |
+| Clone, import an appliance | ✅ | · | · | · | · |
 | Port forwarding | ✅ | ✅ | ✅ | · | · |
 | Screenshot | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Keyboard | ✅ | ✅ | ✅ | ✅ | ✅ |
