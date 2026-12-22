@@ -4,12 +4,23 @@ name: e2e
 # real VirtualBox and a VM that really boots. The hosted Ubuntu runners expose
 # VT-x/AMD-V, so VirtualBox can run guests there. It downloads a cloud image
 # and takes several minutes, so it runs weekly, on request, and on pull
-# requests that touch the server or the test.
+# requests that touch the server or the test. It runs once more on main when
+# such a change is merged: the badge shows the newest run on main, so without
+# that run a fix leaves it red until the next weekly one.
 on:
   workflow_dispatch:
   schedule:
     - cron: "23 5 * * 2"
   pull_request:
+    paths:
+      - src/**
+      - scripts/**
+      - test/**
+      - package.json
+      - package-lock.json
+      - .github/workflows/e2e.yml
+  push:
+    branches: [main]
     paths:
       - src/**
       - scripts/**
