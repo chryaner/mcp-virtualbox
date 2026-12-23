@@ -2,11 +2,13 @@ name: e2e
 
 # Every tool that can run against a Linux guest, called through MCP against a
 # real VirtualBox and a VM that really boots. The hosted Ubuntu runners expose
-# VT-x/AMD-V, so VirtualBox can run guests there. It downloads a cloud image
-# and takes several minutes, so it runs weekly, on request, and on pull
-# requests that touch the server or the test. It runs once more on main when
-# such a change is merged: the badge shows the newest run on main, so without
-# that run a fix leaves it red until the next weekly one.
+# VT-x/AMD-V, so VirtualBox can run guests there. One job drives the tools
+# against a cloud image, the other installs Debian from its ISO with the
+# unattended tools. Both download their guest and take many minutes, so they
+# run weekly, on request, and on pull requests that touch the server or the
+# test. They run once more on main when such a change is merged: the badge
+# shows the newest run on main, so without that run a fix leaves it red until
+# the next weekly one.
 on:
   workflow_dispatch:
   schedule:
@@ -42,8 +44,12 @@ defaults:
 
 jobs:
   linux-host:
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [tools, unattended]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -69,6 +75,7 @@ jobs:
           VBoxManage --version
 
       - name: A guest image to boot
+        if: matrix.run == 'tools'
         timeout-minutes: 10
         run: |
           mkdir -p "$RUNNER_TEMP/guest" && cd "$RUNNER_TEMP/guest"
@@ -91,6 +98,7 @@ jobs:
           ls -la
 
       - name: End to end
+        if: matrix.run == 'tools'
         timeout-minutes: 25
         env:
           E2E_DISK: ${{ runner.temp }}/guest/noble.vdi
@@ -104,6 +112,22 @@ jobs:
           # test proves by its effect; the missing output is only reported.
           E2E_GUEST_STDOUT: optional
         run: npm run e2e
+
+      - name: An installer ISO
+        if: matrix.run == 'unattended'
+        timeout-minutes: 10
+        run: |
+          mkdir -p "$RUNNER_TEMP/guest" && cd "$RUNNER_TEMP/guest"
+          curl -fsSL --retry 3 -o debian.iso https://cdimage.debian.org/cdimage/archive/12.15.0/amd64/iso-cd/debian-12.15.0-amd64-netinst.iso
+          echo "cd4462c06aa8892e692c0c4b9c17802f38c8ab8690e85cbfb5ccaa5956e9af17  debian.iso" | sha256sum -c -
+
+      - name: Unattended install
+        if: matrix.run == 'unattended'
+        timeout-minutes: 45
+        env:
+          E2E_ISO: ${{ runner.temp }}/guest/debian.iso
+          E2E_KEEP: "1"
+        run: npm run e2e:unattended
 
       - name: Collect diagnostics
         if: failure()
@@ -122,6 +146,6 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-diagnostics
+          name: e2e-diagnostics-${{ matrix.run }}
           path: ${{ runner.temp }}/diag
           if-no-files-found: ignore

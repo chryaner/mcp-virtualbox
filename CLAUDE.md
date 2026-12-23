@@ -24,8 +24,9 @@ src/
 ├── scancodes.ts          # PS/2 Set 1 scancode lookup tables for keyboard input
 ├── types.ts              # Config, VBoxManage path auto-detection, shared interfaces
 └── tools/
-    ├── lifecycle.ts      # VM lifecycle: list, info, create, clone, import, start, stop, delete, pause, resume,
-    │                     #   reset, attach_media, snapshot, modify, list_ostypes, shared_folder_add/remove
+    ├── lifecycle.ts      # VM lifecycle: list, info, create, clone, import, iso_info, unattended_install, start, stop,
+    │                     #   delete, pause, resume, reset, attach_media, snapshot, modify, list_ostypes,
+    │                     #   shared_folder_add/remove
     ├── display.ts        # Vision: screenshot (→ base64 PNG), wait_for_screen, screen_info
     ├── input.ts          # Input: keyboard_scancode, keyboard_type, mouse_click, mouse_move,
     │                     #   mouse_scroll, mouse_drag
@@ -41,11 +42,11 @@ scripts/
 
 ---
 
-## Tool Categories (36 tools)
+## Tool Categories (38 tools)
 
 | Category | Count | Tools |
 |----------|-------|-------|
-| Lifecycle | 17 | vm_list, vm_info, vm_create, vm_clone, vm_import, vm_start, vm_stop, vm_delete, vm_pause, vm_resume, vm_reset, vm_attach_media, vm_snapshot, vm_modify, vm_list_ostypes, vm_shared_folder_add, vm_shared_folder_remove |
+| Lifecycle | 19 | vm_list, vm_info, vm_create, vm_clone, vm_import, vm_iso_info, vm_unattended_install, vm_start, vm_stop, vm_delete, vm_pause, vm_resume, vm_reset, vm_attach_media, vm_snapshot, vm_modify, vm_list_ostypes, vm_shared_folder_add, vm_shared_folder_remove |
 | Display | 3 | vm_screenshot, vm_wait_for_screen, vm_screen_info |
 | Input | 6 | vm_keyboard_scancode, vm_keyboard_type, vm_mouse_click, vm_mouse_move, vm_mouse_scroll, vm_mouse_drag |
 | Guest Control | 3 | vm_guest_exec, vm_guest_copy_to, vm_guest_copy_from |
@@ -95,6 +96,7 @@ This is the most critical file. Rules:
 - Always pass `--machinereadable` flag where available for consistent parsing
 - `vboxManage()` treats a non-zero exit code as failure. `vboxManageResult()` returns the exit code and both streams instead: it is for `guestcontrol run`, where the code says how the guest program ended (32 + N for exit code N up to 93, 126 above that, 20 for a timeout, 1 for VBoxManage's own failure; measured on 7.2)
 - A guest password never goes on the command line: `withCredentials()` in `guest-control.ts` hands VBoxManage a `--passwordfile`
+- `unattended install` lists the values it uses on stdout, the password among them: that output is read for what was detected and never passed on
 
 ---
 
@@ -192,11 +194,13 @@ Three layers, and a change to a tool should keep all three passing:
 - `npm run smoke` - starts the built server and speaks MCP to it: handshake, tool count, a
   description on every parameter. Needs no VirtualBox.
 - `npm run e2e` - `test/e2e.mjs` drives the tools against a real VM (Ubuntu) and checks each by its
-  effect inside the guest. `test/e2e-windows.mjs` does the same against an installed Windows.
+  effect inside the guest. `test/e2e-windows.mjs` does the same against an installed Windows, and
+  `test/e2e-unattended.mjs` installs an operating system from an ISO with the two tools for that.
   The header of each file lists the environment variables it needs.
 
-CI runs the first two on Linux, Windows and macOS (`ci.yml`) and the Ubuntu end-to-end on a Linux
-runner (`e2e.yml`). The table of what has been verified against which guest is in README.md:
+CI runs the first two on Linux, Windows and macOS (`ci.yml`), and on a Linux runner the Ubuntu
+end-to-end and an unattended installation of Debian (`e2e.yml`). The table of what has been
+verified against which guest is in README.md:
 update it when a run changes it, and never mark a cell from memory.
 
 Things the end-to-end runs taught that are not visible in the code:
@@ -209,3 +213,14 @@ Things the end-to-end runs taught that are not visible in the code:
 - A mouse button needs about 100 ms down, and 100 ms up, for a guest to register it.
 - The web service breaks a long value into lines that end `&#xD;`. Read as text, that corrupts
   base64: every numeric character reference has to be decoded.
+- After an unattended Windows installation the Guest Additions report run level 3, and the guest
+  answers every command with "not ready (yet)" until it has restarted once.
+- `unregistervm --delete` leaves the answer files of an unattended installation in the VM's folder,
+  the account's password in clear text among them. `vm_delete` removes them.
+- `unattended install --time-zone=UTC` writes `GMT` into a Windows answer file, which Windows does
+  not know. `Etc/UTC` and names like `Europe/Berlin` arrive as they should.
+- `unattended install --package-selection-adjustment=minimal` installs the GNOME desktop on
+  Debian 12 all the same, in 15 minutes instead of 23.
+- A Linux guest that runs its kernel's own `vboxguest` module (Debian 12 after an unattended
+  installation) reports that module's `6.0.0 r127566` as `GuestAdditionsVersion`. What is installed
+  is in the guest property `/VirtualBox/GuestAdd/Version`.

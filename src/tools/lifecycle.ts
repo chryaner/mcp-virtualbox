@@ -1,8 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { vboxManage, parseVMList, parseMachineReadable, formatError } from "../vbox.js";
+import { readdir, rm, rmdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { vboxManage, vboxManageResult, parseVMList, parseMachineReadable, formatError, VBoxError, type VBoxResult } from "../vbox.js";
+import { withPasswordFile } from "./guest-control.js";
 
 // OS types that lack SATA/AHCI drivers and need IDE for disk
 const LEGACY_OS_TYPES = new Set([
@@ -41,6 +43,25 @@ async function vmState(vm: string): Promise<string> {
   } catch {
     return "inaccessible";
   }
+}
+
+// A failed `VBoxManage unattended`, worded as vboxManage() words any failure.
+// Its stdout is never quoted: `unattended install` lists the values it uses
+// there, the password among them.
+function unattendedFailure(result: VBoxResult): string {
+  const said = result.stderr.trim() || `exit code ${result.exitCode}, no explanation`;
+  return formatError(new VBoxError("unattended", result.stderr, `VBoxManage unattended failed: ${said}`));
+}
+
+// `unregistervm --delete` does not count the files of an unattended
+// installation among a VM's own. It leaves them, the answer file with the
+// account's password among them, and with them the VM's folder.
+async function removeUnattendedFiles(cfgFile: string, uuid: string): Promise<void> {
+  const dir = dirname(cfgFile);
+  const names = await readdir(dir).catch(() => [] as string[]);
+  await Promise.all(names.filter(n => n.startsWith(`Unattended-${uuid}-`)).map(n => rm(join(dir, n), { force: true })));
+  // Succeeds only on a folder that is now empty, as VirtualBox leaves none behind either.
+  await rmdir(dir).catch(() => {});
 }
 
 // map() with at most `limit` calls in flight, results in input order.
@@ -200,6 +221,91 @@ export function registerLifecycleTools(server: McpServer) {
   );
 
   server.tool(
+    "vm_iso_info",
+    "Identify an installer ISO: the operating system VirtualBox finds on it (osTypeId, as vm_create takes it), its version, the editions a Windows ISO holds, and whether vm_unattended_install can install it.",
+    { iso: z.string().describe("Path on the host to the ISO file") },
+    { title: "Identify an installer ISO", readOnlyHint: true, openWorldHint: false },
+    async ({ iso }) => {
+      // The exit code is no verdict here: a Windows XP ISO is identified, and
+      // the command still ends with an error (E_NOTIMPL, on 7.2).
+      const result = await vboxManageResult("unattended", "detect", `--iso=${iso}`, "--machine-readable");
+      const found = parseMachineReadable(result.stdout);
+      if (!found["OSTypeId"]) {
+        return { content: [{ type: "text", text: `VirtualBox does not recognise an operating system on "${iso}".\n${unattendedFailure(result)}` }], isError: true };
+      }
+      // ImageIndex6="Windows 10 Pro (...)": the number is what imageIndex takes.
+      const images = Object.entries(found)
+        .filter(([key]) => /^ImageIndex\d+$/.test(key))
+        .map(([key, name]) => ({ index: Number(key.slice("ImageIndex".length)), name }));
+      const info = {
+        osTypeId: found["OSTypeId"],
+        version: found["OSVersion"],
+        flavor: found["OSFlavor"],
+        languages: found["OSLanguages"],
+        images,
+        unattendedInstall: found["IsInstallSupported"] === "on",
+      };
+      return { content: [{ type: "text", text: JSON.stringify(info, null, 2) }] };
+    },
+  );
+
+  server.tool(
+    "vm_unattended_install",
+    "Install an operating system from an ISO without the vision loop: VirtualBox answers the installer's questions itself and creates the user account. For an ISO that vm_iso_info reports as unattendedInstall. The VM has to be powered off with an empty disk, as vm_create makes it: it boots from its disk first and reaches the installer only while nothing is installed there. The call attaches the ISO, starts the VM and returns: the installation then runs by itself for 10 to 40 minutes, and the answer says how to tell that it has finished. VirtualBox keeps the installer's answer file, with the password in clear text, in the VM's folder until vm_delete removes the VM.",
+    {
+      vm: z.string().describe("VM name or UUID"),
+      iso: z.string().describe("Path on the host to the installer ISO"),
+      username: z.string().describe("Account to create in the guest. On Windows it is an administrator, on Debian it may use sudo"),
+      password: z.string().describe("Password of that account"),
+      hostname: z.string().optional().describe("Host name of the guest, with a domain: 'build1.example.com' (default: the VM's name with .myguest.virtualbox.org)"),
+      installAdditions: z.boolean().default(true).describe("Install Guest Additions at the end, from this host's own ISO, so that vm_guest_exec works afterwards"),
+      imageIndex: z.number().optional().describe("Edition of a Windows ISO to install: an index from vm_iso_info (default 1)"),
+      productKey: z.string().optional().describe("Windows product key, for an ISO that does not install without one"),
+      headless: z.boolean().default(true).describe("Start headless (true) or with GUI (false)"),
+      args: z.array(z.string()).default([]).describe("Further options of VBoxManage unattended install, e.g. ['--time-zone=Europe/Berlin']"),
+    },
+    { title: "Install an OS unattended", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    async ({ vm, iso, username, password, hostname, installAdditions, imageIndex, productKey, headless, args }) => {
+      const options = [
+        `--iso=${iso}`,
+        `--user=${username}`,
+        installAdditions ? "--install-additions" : "--no-install-additions",
+        `--start-vm=${headless ? "headless" : "gui"}`,
+      ];
+      if (hostname) options.push(`--hostname=${hostname}`);
+      if (imageIndex !== undefined) options.push(`--image-index=${imageIndex}`);
+      if (productKey) options.push(`--key=${productKey}`);
+      // --password-file is the option's older name, which 7.2 still takes. Older manuals do not have
+      // --user-password-file, its new one.
+      const result = await withPasswordFile(password, (file) =>
+        vboxManageResult("unattended", "install", vm, ...options, `--password-file=${file}`, ...args));
+      if (result.exitCode !== 0) {
+        return { content: [{ type: "text", text: `Unattended install not started: ${unattendedFailure(result)}` }], isError: true };
+      }
+      // What VirtualBox detected and chose, from the list of values it prints.
+      const value = (name: string) => result.stdout.match(new RegExp(`^\\s*${name} = (.+)$`, "m"))?.[1].trim() ?? "";
+      const osType = value("detectedOSTypeId");
+      const os = [osType, value("detectedOSVersion")].filter(Boolean).join(" ");
+      const image = result.stdout.match(/^\s*detectedImage\[\d+\]\* = #(\d+): (.+)$/m);
+      // Measured with Windows 10 on VirtualBox 7.2: the additions report
+      // themselves running at the end of the installation, and the guest
+      // answers every command with "not ready (yet)" until it has restarted.
+      const restart = osType.startsWith("Windows")
+        ? " Then restart the guest once (vm_stop with method acpipowerbutton, vm_start): Windows takes no command through newly installed Guest Additions before that."
+        : "";
+      const lines = [
+        `Unattended installation${os ? ` of ${os}` : ""} started on "${vm}".${image ? ` Image ${image[1]}: ${image[2].trim()}.` : ""}`,
+        "It runs by itself from here and restarts the guest on its way: allow 10 to 40 minutes.",
+        installAdditions
+          ? `It is finished when Guest Additions run: call vm_wait_for_guest_additions, and again while it times out.${restart} After that vm_guest_exec works as "${username}".`
+          : "Without Guest Additions only the screen tells when it is finished: vm_screenshot.",
+        "If it stops at a question or an error, vm_screenshot shows it, and the keyboard and mouse tools can answer.",
+      ];
+      return { content: [{ type: "text", text: lines.join("\n") }] };
+    },
+  );
+
+  server.tool(
     "vm_start",
     "Start a VM",
     {
@@ -267,9 +373,14 @@ export function registerLifecycleTools(server: McpServer) {
     },
     { title: "Delete a VM", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     async ({ vm, deleteFiles }) => {
+      // Asked while the VM is still there to ask. A VM that cannot answer is deleted all the same.
+      const info = deleteFiles
+        ? await vboxManage("showvminfo", vm, "--machinereadable").then(parseMachineReadable, () => undefined)
+        : undefined;
       const args = ["unregistervm", vm];
       if (deleteFiles) args.push("--delete");
       await vboxManage(...args);
+      if (info?.["CfgFile"] && info["UUID"]) await removeUnattendedFiles(info["CfgFile"], info["UUID"]);
       return { content: [{ type: "text", text: `VM "${vm}" deleted${deleteFiles ? " (with all files)" : " (unregistered only)"}.` }] };
     },
   );

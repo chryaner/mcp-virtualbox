@@ -22,7 +22,8 @@
     "prepublishOnly": "npm run build && npm test",
     "smoke": "node test/smoke.mjs",
     "e2e": "node test/e2e.mjs",
-    "e2e:windows": "node test/e2e-windows.mjs"
+    "e2e:windows": "node test/e2e-windows.mjs",
+    "e2e:unattended": "node test/e2e-unattended.mjs"
   },
   "keywords": [
     "mcp",

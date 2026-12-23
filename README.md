@@ -37,7 +37,7 @@ Bring your own installer ISO. Tell the assistant where it is and what to install
 
 ## What it does
 
-36 tools, used in two ways:
+38 tools, used in two ways:
 
 1. **Vision loop.** Take a screenshot, read the screen, send keys and mouse events, repeat. It works with any operating system, any installer and any GUI, because it needs nothing inside the guest.
 2. **Text mode.** Once the guest runs, execute commands in it over SSH, WinRM or VirtualBox Guest Additions, which is faster and exact.
@@ -53,11 +53,21 @@ vm_wait_for_screen()                     -> the next screen, once it has finishe
 vm_guest_exec("cmd.exe", ["/c", "dir"])  -> text from here on
 ```
 
+Where VirtualBox knows the installer, the installation needs no vision loop: VirtualBox answers the installer's questions itself.
+
+```
+vm_iso_info(iso)                            -> Windows10_64, and it can be installed unattended
+vm_create("Windows10_64")                   -> an empty VM
+vm_unattended_install(iso, user, password)  -> started; nothing to look at, nothing to type
+vm_wait_for_guest_additions()               -> a quarter of an hour later: Windows, the account, Guest Additions
+vm_guest_exec("cmd.exe", ["/c", "ver"])     -> text from here on, after one restart of the guest
+```
+
 ## Tools
 
 | Category | Tools |
 |----------|-------|
-| **Lifecycle** (17) | `vm_list` `vm_info` `vm_create` `vm_clone` `vm_import` `vm_start` `vm_stop` `vm_delete` `vm_pause` `vm_resume` `vm_reset` `vm_attach_media` `vm_snapshot` `vm_modify` `vm_list_ostypes` `vm_shared_folder_add` `vm_shared_folder_remove` |
+| **Lifecycle** (19) | `vm_list` `vm_info` `vm_create` `vm_clone` `vm_import` `vm_iso_info` `vm_unattended_install` `vm_start` `vm_stop` `vm_delete` `vm_pause` `vm_resume` `vm_reset` `vm_attach_media` `vm_snapshot` `vm_modify` `vm_list_ostypes` `vm_shared_folder_add` `vm_shared_folder_remove` |
 | **Display** (3) | `vm_screenshot` `vm_wait_for_screen` `vm_screen_info` |
 | **Input** (6) | `vm_keyboard_scancode` `vm_keyboard_type` `vm_mouse_click` `vm_mouse_move` `vm_mouse_scroll` `vm_mouse_drag` |
 | **Guest Control** (3) | `vm_guest_exec` `vm_guest_copy_to` `vm_guest_copy_from` |
@@ -92,6 +102,7 @@ Every row is checked by its effect inside the guest, not by the tool saying it w
 | Shared folder | ✅ | ❌ | ❌ | ❌ | · |
 | SSH | ✅ | ✅ | ✅ | · | · |
 | WinRM | n/a | ✅ | ✅ | · | · |
+| OS install, unattended | · | · | ✅ | · | · |
 | OS install by vision loop | · | · | · | · | ✅ |
 
 ✅ verified, ❌ tried and failed, · not tried.
@@ -99,6 +110,7 @@ Every row is checked by its effect inside the guest, not by the tool saying it w
 - **Ubuntu** runs on every pull request that touches the server ([`e2e.yml`](.github/workflows/e2e.yml), `test/e2e.mjs`) on a Linux host with VirtualBox 7.2.22, and was run by hand on a Windows 11 host with 7.2.0.
 - **Windows 11, 10 and 7** were run by hand with `test/e2e-windows.mjs` on a Windows 11 host with VirtualBox 7.2.0, against installed guests.
 - **Scaled screenshots and waiting for the screen on Windows 10** were checked by hand, outside `test/e2e-windows.mjs`: a click at a pixel of a 640-wide screenshot of a 1024x768 desktop opened the Start menu, and `vm_wait_for_screen` saw the desktop settle and change.
+- **Unattended installation:** Windows 10 and Windows Server 2016 were installed by hand with `test/e2e-unattended.mjs` on a Windows 11 host with VirtualBox 7.2.0, 16 and 7 minutes from an empty VM to running Guest Additions. The same test installs Debian 12 on a Linux host with VirtualBox 7.2.24 on every pull request that touches the server, in 15 minutes.
 - **Windows XP** was installed and operated through the vision loop by hand, on version 1.0.
 - **Shared folder on Windows guests:** VirtualBox shows the share attached, and the guest answers "the network name cannot be found". Not understood yet.
 - **macOS hosts:** the unit tests run there; nothing has driven a real VM.
@@ -132,6 +144,7 @@ npm run build
 npm test          # unit tests, VBoxManage mocked
 npm run smoke     # start the built server and speak MCP to it
 npm run e2e       # every tool against a real VM; see the top of test/e2e.mjs
+npm run e2e:unattended   # install an OS from an ISO; see the top of test/e2e-unattended.mjs
 ```
 
 The mouse tools talk to the web service that ships with VirtualBox (`vboxwebsrv`). The server starts one for itself on a loopback port, with a user name and password made up for that one process.

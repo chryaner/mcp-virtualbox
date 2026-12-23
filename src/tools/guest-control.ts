@@ -5,25 +5,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vboxManage, vboxManageResult, formatError, VBoxError, type VBoxResult } from "../vbox.js";
 
-// Runs a guest control command with the guest account's credentials. The
-// password goes to VBoxManage in a file only this user can read, which is
-// removed again afterwards: on the command line it is visible to every
-// process on the host for as long as the command runs, and it would be in
-// this server's debug log.
-export async function withCredentials<T>(
+// Hands VBoxManage a guest account's password in a file only this user can
+// read, which is removed again afterwards: on the command line it is visible
+// to every process on the host for as long as the command runs, and it would
+// be in this server's debug log.
+export async function withPasswordFile<T>(password: string, run: (file: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), "mcp-virtualbox-"));
+  try {
+    const file = join(dir, "password");
+    await writeFile(file, password, { mode: 0o600 });
+    return await run(file);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// Runs a guest control command with the guest account's credentials.
+export function withCredentials<T>(
   username: string,
   password: string,
   run: (credentialArgs: string[]) => Promise<T>,
 ): Promise<T> {
   if (!password) return run(["--username", username]);
-  const dir = await mkdtemp(join(tmpdir(), "mcp-virtualbox-"));
-  try {
-    const file = join(dir, "password");
-    await writeFile(file, password, { mode: 0o600 });
-    return await run(["--username", username, "--passwordfile", file]);
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
-  }
+  return withPasswordFile(password, (file) => run(["--username", username, "--passwordfile", file]));
 }
 
 // VirtualBox 7 takes a copy destination as a directory only when it ends in a

@@ -44,6 +44,7 @@ describe("vm_install_guide", () => {
     const result = await callTool("vm_install_guide", { os: "windows10" });
     expect(result.content[0].text).toContain("Windows 10/11");
     expect(result.content[0].text).toContain("SATA");
+    expect(result.content[0].text).toContain("vm_unattended_install does the whole installation");
   });
 
   it("returns Ubuntu guide without guestExecTips", async () => {
