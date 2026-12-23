@@ -20,6 +20,12 @@ describe("parseMachineReadable", () => {
     expect(result["CfgFile"]).toBe("C:\\VMs\\TestVM\\TestVM.vbox");
   });
 
+  it("unescapes a quote inside a value", () => {
+    const result = parseMachineReadable('OSVersion="12.15.0 \\"Bookworm\\""\nname="a\\\\\\"b"');
+    expect(result["OSVersion"]).toBe('12.15.0 "Bookworm"');
+    expect(result["name"]).toBe('a\\"b');
+  });
+
   it("handles empty input", () => {
     expect(parseMachineReadable("")).toEqual({});
     expect(parseMachineReadable("\n\n")).toEqual({});

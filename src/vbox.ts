@@ -117,7 +117,8 @@ export function parseMachineReadable(output: string): Record<string, string> {
     let key = trimmed.slice(0, eqIdx);
     let val = trimmed.slice(eqIdx + 1);
     key = key.replace(/^"|"$/g, "");
-    val = val.replace(/^"|"$/g, "").replace(/\\\\/g, "\\");
+    // VBoxManage escapes the two characters a quoted value cannot hold as they are.
+    val = val.replace(/^"|"$/g, "").replace(/\\(["\\])/g, "$1");
     result[key] = val;
   }
   return result;

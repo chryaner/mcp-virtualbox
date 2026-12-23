@@ -1,20 +1,26 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 // Mock vbox module
-vi.mock("../vbox.js", () => ({
+vi.mock("../vbox.js", async (original) => ({
+  ...(await original<typeof import("../vbox.js")>()),
   vboxManage: vi.fn(),
+  vboxManageResult: vi.fn(),
   parseVMList: vi.fn(),
   parseMachineReadable: vi.fn(),
-  formatError: vi.fn((e: unknown) => e instanceof Error ? e.message : String(e)),
 }));
 
-import { vboxManage, parseVMList, parseMachineReadable } from "../vbox.js";
+import { vboxManage, vboxManageResult, parseVMList, parseMachineReadable } from "../vbox.js";
 import { registerLifecycleTools } from "./lifecycle.js";
 
 const mockVboxManage = vi.mocked(vboxManage);
+const mockRun = vi.mocked(vboxManageResult);
 const mockParseVMList = vi.mocked(parseVMList);
 const mockParseMachineReadable = vi.mocked(parseMachineReadable);
+const { parseMachineReadable: parseForReal } = await vi.importActual<typeof import("../vbox.js")>("../vbox.js");
 
 let server: McpServer;
 let toolHandlers: Map<string, Function>;
@@ -233,6 +239,136 @@ describe("vm_import", () => {
   });
 });
 
+describe("vm_iso_info", () => {
+  const ran = (exitCode: number, stdout: string, stderr = "") => ({ exitCode, stdout, stderr });
+
+  // The real parser, for the one call each test makes.
+  beforeEach(() => {
+    mockParseMachineReadable.mockImplementationOnce(parseForReal);
+  });
+
+  it("returns what VirtualBox found, with a Windows ISO's editions by their index", async () => {
+    mockRun.mockResolvedValue(ran(0, [
+      'OSTypeId="Windows2016_64"',
+      'OSVersion="10.0.14393.0"',
+      'OSFlavor="ServerStandardEval"',
+      'OSLanguages="en-US"',
+      'OSHints=""',
+      'ImageIndex1="Windows Server 2016 Standard Evaluation (10.0.14393.0 / x64 / en-US)"',
+      'ImageIndex2="Windows Server 2016 Standard Evaluation (Desktop Experience) (10.0.14393.0 / x64 / en-US)"',
+      'IsInstallSupported="on"',
+    ].join("\n")));
+    const result = await callTool("vm_iso_info", { iso: "C:\\isos\\win2016.iso" });
+    expect(mockRun).toHaveBeenCalledWith("unattended", "detect", "--iso=C:\\isos\\win2016.iso", "--machine-readable");
+    expect(JSON.parse(result.content[0].text)).toEqual({
+      osTypeId: "Windows2016_64",
+      version: "10.0.14393.0",
+      flavor: "ServerStandardEval",
+      languages: "en-US",
+      images: [
+        { index: 1, name: "Windows Server 2016 Standard Evaluation (10.0.14393.0 / x64 / en-US)" },
+        { index: 2, name: "Windows Server 2016 Standard Evaluation (Desktop Experience) (10.0.14393.0 / x64 / en-US)" },
+      ],
+      unattendedInstall: true,
+    });
+  });
+
+  it("takes an ISO as identified when the command ends with an error all the same", async () => {
+    mockRun.mockResolvedValue(ran(
+      1,
+      'OSTypeId="WindowsXP"\nOSVersion="sp3"\nOSFlavor=""\nOSLanguages="en-US"\nOSHints=""\nIsInstallSupported="on"\n',
+      "VBoxManage: error: Code E_NOTIMPL (0x80004001) (extended info not available)\n",
+    ));
+    const result = await callTool("vm_iso_info", { iso: "/isos/xp.iso" });
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ osTypeId: "WindowsXP", images: [], unattendedInstall: true });
+  });
+
+  it("is an error, with VirtualBox's reason, when it finds no operating system", async () => {
+    mockRun.mockResolvedValue(ran(
+      1,
+      'OSTypeId=""\nOSVersion=""\nOSFlavor=""\nOSLanguages=""\nOSHints=""\nIsInstallSupported="off"\n',
+      "VBoxManage: error: Failed to open '/isos/none.iso' (VERR_FILE_NOT_FOUND)\n",
+    ));
+    const result = await callTool("vm_iso_info", { iso: "/isos/none.iso" });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('does not recognise an operating system on "/isos/none.iso"');
+    expect(result.content[0].text).toContain("VERR_FILE_NOT_FOUND");
+  });
+});
+
+describe("vm_unattended_install", () => {
+  // What VBoxManage prints on success: the values it uses, the password among them.
+  const started = [
+    "VBoxManage: info: Preparing unattended installation of Windows2016_64 in machine 'Server' (u1).",
+    "VBoxManage: info: Using values:",
+    "                              user = admin",
+    "                          password = hunter2",
+    "                  detectedOSTypeId = Windows2016_64",
+    "                 detectedOSVersion = 10.0.14393.0",
+    "                  detectedImage[0] = #1: Windows Server 2016 Standard Evaluation (10.0.14393.0 / x64 / en-US)",
+    "                 detectedImage[1]* = #2: Windows Server 2016 Standard Evaluation (Desktop Experience) (10.0.14393.0 / x64 / en-US)",
+    "VBoxManage: info: VM 'Server' (u1) has been successfully started.",
+  ].join("\n");
+  const base = { vm: "Server", iso: "/isos/win2016.iso", username: "admin", password: "hunter2", installAdditions: true, headless: true, args: [] };
+  const passwordFileOf = (call: string[]) => call.find(a => a.startsWith("--password-file="))!.slice("--password-file=".length);
+
+  it("starts the installation, with the password in a file and never on the command line", async () => {
+    let inFile = "";
+    mockRun.mockImplementation(async (...call: string[]) => {
+      inFile = readFileSync(passwordFileOf(call), "utf8");
+      return { exitCode: 0, stdout: started, stderr: "" };
+    });
+    const result = await callTool("vm_unattended_install", base);
+    const call = mockRun.mock.calls[0];
+    expect(call.slice(0, 7)).toEqual([
+      "unattended", "install", "Server", "--iso=/isos/win2016.iso", "--user=admin", "--install-additions", "--start-vm=headless",
+    ]);
+    expect(call).toHaveLength(8);
+    expect(call.join(" ")).not.toContain("hunter2");
+    expect(inFile).toBe("hunter2");
+    expect(existsSync(passwordFileOf(call))).toBe(false);
+    const text = result.content[0].text;
+    expect(text).toContain('Unattended installation of Windows2016_64 10.0.14393.0 started on "Server".');
+    expect(text).toContain("Image 2: Windows Server 2016 Standard Evaluation (Desktop Experience)");
+    expect(text).toContain("vm_wait_for_guest_additions");
+    expect(text).toContain("Then restart the guest once (vm_stop with method acpipowerbutton, vm_start)");
+    expect(text).toContain('vm_guest_exec works as "admin"');
+    expect(text).not.toContain("hunter2");
+  });
+
+  it("passes the host name, the edition, the key and any further option on", async () => {
+    mockRun.mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" });
+    const result = await callTool("vm_unattended_install", {
+      ...base, hostname: "srv.example.com", imageIndex: 2, productKey: "AAAAA-BBBBB", headless: false, installAdditions: false, args: ["--time-zone=Europe/Berlin"],
+    });
+    const call = mockRun.mock.calls[0];
+    expect(call.slice(3, 10)).toEqual([
+      "--iso=/isos/win2016.iso", "--user=admin", "--no-install-additions", "--start-vm=gui",
+      "--hostname=srv.example.com", "--image-index=2", "--key=AAAAA-BBBBB",
+    ]);
+    expect(call[10]).toMatch(/^--password-file=/);
+    expect(call.slice(11)).toEqual(["--time-zone=Europe/Berlin"]);
+    expect(result.content[0].text).toContain('Unattended installation started on "Server".');
+    expect(result.content[0].text).toContain("only the screen tells when it is finished");
+  });
+
+  it("asks for no restart of a guest that is not Windows", async () => {
+    mockRun.mockResolvedValue({ exitCode: 0, stdout: "                  detectedOSTypeId = Debian_64\n", stderr: "" });
+    const text = (await callTool("vm_unattended_install", base)).content[0].text;
+    expect(text).toContain('Unattended installation of Debian_64 started on "Server".');
+    expect(text).toContain('again while it times out. After that vm_guest_exec works as "admin"');
+  });
+
+  it("reports a failure in VirtualBox's words, and never its list of values", async () => {
+    mockRun.mockResolvedValue({ exitCode: 1, stdout: started, stderr: "VBoxManage: error: Machine 'Server' is currently running\n" });
+    const result = await callTool("vm_unattended_install", base);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("Machine 'Server' is currently running");
+    expect(result.content[0].text).not.toContain("hunter2");
+  });
+});
+
 describe("vm_start", () => {
   it("starts VM headless by default", async () => {
     mockVboxManage.mockResolvedValue("");
@@ -323,6 +459,52 @@ describe("vm_delete", () => {
     const result = await callTool("vm_delete", { vm: "TestVM", deleteFiles: false });
     expect(mockVboxManage).toHaveBeenCalledWith("unregistervm", "TestVM");
     expect(result.content[0].text).toContain("unregistered only");
+  });
+
+  describe("after an unattended installation", () => {
+    let dir: string;
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), "mcp-virtualbox-test-"));
+      writeFileSync(join(dir, "Unattended-u1-autounattend.xml"), "<Value>hunter2</Value>");
+      writeFileSync(join(dir, "Unattended-u1-aux-floppy.img"), "");
+      mockVboxManage.mockResolvedValue("");
+      mockParseMachineReadable.mockReturnValue({ UUID: "u1", CfgFile: join(dir, "TestVM.vbox") });
+    });
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true });
+      mockParseMachineReadable.mockReset();
+    });
+
+    it("removes the answer files VirtualBox leaves behind, and the folder with them", async () => {
+      await callTool("vm_delete", { vm: "TestVM", deleteFiles: true });
+      expect(mockVboxManage.mock.calls).toEqual([["showvminfo", "TestVM", "--machinereadable"], ["unregistervm", "TestVM", "--delete"]]);
+      expect(existsSync(dir)).toBe(false);
+    });
+
+    it("leaves anything else in the folder alone", async () => {
+      writeFileSync(join(dir, "Unattended-u2-autounattend.xml"), "another VM's");
+      writeFileSync(join(dir, "notes.txt"), "mine");
+      await callTool("vm_delete", { vm: "TestVM", deleteFiles: true });
+      expect(existsSync(join(dir, "Unattended-u1-autounattend.xml"))).toBe(false);
+      expect(existsSync(join(dir, "Unattended-u2-autounattend.xml"))).toBe(true);
+      expect(existsSync(join(dir, "notes.txt"))).toBe(true);
+    });
+
+    it("touches no file when only unregistering", async () => {
+      await callTool("vm_delete", { vm: "TestVM", deleteFiles: false });
+      expect(mockVboxManage.mock.calls).toEqual([["unregistervm", "TestVM"]]);
+      expect(existsSync(join(dir, "Unattended-u1-autounattend.xml"))).toBe(true);
+    });
+  });
+
+  it("deletes a VM that cannot be asked about itself", async () => {
+    mockVboxManage.mockImplementation(async (...args: string[]) => {
+      if (args[0] === "showvminfo") throw new Error("VBOX_E_FILE_ERROR");
+      return "";
+    });
+    const result = await callTool("vm_delete", { vm: "TestVM", deleteFiles: true });
+    expect(result.content[0].text).toContain("deleted");
+    expect(mockVboxManage).toHaveBeenLastCalledWith("unregistervm", "TestVM", "--delete");
   });
 });
 

@@ -3,7 +3,7 @@
 ## 1.1.0
 
 The first release that has been run, tool by tool, against real virtual machines. That found
-thirteen bugs, most of them tools that had never worked on VirtualBox 7.
+fourteen bugs, most of them tools that had never worked on VirtualBox 7.
 
 ### Added
 
@@ -24,6 +24,12 @@ thirteen bugs, most of them tools that had never worked on VirtualBox 7.
   resuming that guest instead of booting. A guest set up once can be handed out many times.
 - `vm_import` turns an `.ova` or `.ovf` appliance into a VM, with the name, CPUs and memory asked
   for. Both tools answer with the new VM's name and UUID.
+- `vm_unattended_install` installs an operating system from its ISO without the vision loop:
+  VirtualBox answers the installer's questions, creates the account and installs Guest Additions.
+  Windows 10 went from an empty VM to running Guest Additions in 9 to 16 minutes, Debian 12 in 9
+  to 23. `vm_iso_info` says what is on an ISO: the `osTypeId` to create the VM with, the editions
+  a Windows ISO holds, and whether it can be installed this way. `vm_install_guide` points to
+  both first.
 - Every tool carries MCP annotations: a title, whether it only reads, and whether what it changes
   can be destructive. A client can let `vm_screenshot`, `vm_list` or `vm_wait_for_network` through
   without asking, and ask before `vm_delete`.
@@ -53,6 +59,8 @@ thirteen bugs, most of them tools that had never worked on VirtualBox 7.
   reported, in the SDK itself and in the `hono`, `body-parser`, `path-to-regexp` and `zod` it pulls in.
 - A failed VBoxManage call with nothing on stderr no longer puts its whole command line into the
   error text. For the guest control tools that line includes the guest password.
+- `vm_delete` removes the answer files an unattended installation leaves in the VM's folder, the
+  account's password in clear text among them. VirtualBox's own delete leaves them there.
 
 ### Fixed
 
@@ -94,6 +102,8 @@ Answers that were wrong:
   now says so and what to do instead; the warning that explains it used to be dropped.
 - `vm_list` knew two states. A paused VM was listed as `running`, and a saved or aborted one as
   `poweroff`. Each VM's own state is reported now.
+- `vm_info` returned a value with a quote in it, such as a VM's description, with a backslash
+  before each quote.
 
 Smaller:
 
@@ -111,10 +121,11 @@ Smaller:
 - CI on Linux, Windows and macOS with Node 20, 22 and 24: build, unit tests, and a smoke test that
   starts the built server and speaks MCP to it. A second job installs the packed tarball on Node 18
   and starts it, and a third fails on any high-severity advisory.
-- `npm run e2e` drives 34 of the 36 tools through MCP against a real VirtualBox: it creates a VM,
-  boots Ubuntu, and checks each tool's effect inside the guest. It runs on a Linux runner weekly
-  and on pull requests that touch the server. `npm run e2e:windows` does the same against an
-  installed Windows guest.
+- `npm run e2e` drives 34 of the 38 tools through MCP against a real VirtualBox: it creates a VM,
+  boots Ubuntu, and checks each tool's effect inside the guest. `npm run e2e:unattended` installs
+  an operating system from an ISO with the two tools for that. Both run on a Linux runner weekly
+  and on pull requests that touch the server. `npm run e2e:windows` runs against an installed
+  Windows guest.
 - TypeScript 7 and vitest 5.
 - `release.yml` publishes a pushed tag to npm with provenance and as a GitHub release.
 

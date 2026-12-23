@@ -219,13 +219,16 @@ export function registerKnowledgeTools(server: McpServer) {
         return {
           content: [{
             type: "text",
-            text: `No guide found for "${os}". Available guides: ${available.join(", ")}\n\nGeneral tips:\n- Use vm_list_ostypes to find the correct OS type ID\n- Legacy OS (XP, 2000, 98, DOS) need IDE controller - vm_create handles this automatically\n- Modern OS (Vista+, Linux) work fine with SATA\n- Always enable USB tablet mouse (vm_create does this) for accurate mouse clicks\n- After install: set up Guest Additions, then SSH/WinRM for text-based control`,
+            text: `No guide found for "${os}". Available guides: ${available.join(", ")}\n\nGeneral tips:\n- vm_iso_info tells what is on an ISO, and whether vm_unattended_install can install it with no vision loop\n- Use vm_list_ostypes to find the correct OS type ID\n- Legacy OS (XP, 2000, 98, DOS) need IDE controller - vm_create handles this automatically\n- Modern OS (Vista+, Linux) work fine with SATA\n- Always enable USB tablet mouse (vm_create does this) for accurate mouse clicks\n- After install: set up Guest Additions, then SSH/WinRM for text-based control`,
           }],
         };
       }
 
       const sections = [
         `# ${guide.displayName} Installation Guide`,
+        "",
+        "## Try first",
+        "- vm_iso_info tells whether VirtualBox can install the ISO by itself. If it can, vm_unattended_install does the whole installation with no screenshots, and the steps below are for an ISO it cannot.",
         "",
         "## Recommended Settings",
         `- OS Type ID: ${guide.osType}`,
