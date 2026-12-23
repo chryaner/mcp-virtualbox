@@ -4,7 +4,7 @@
 // looking at its screen, and the result is checked from inside the guest,
 // through the Guest Additions the installation itself put there.
 //
-// It installs a whole operating system, which takes 10 to 40 minutes:
+// It installs a whole operating system, which takes 10 to 25 minutes:
 //
 //   E2E_ISO          installer ISO that VirtualBox can install unattended
 //   E2E_IMAGE_INDEX  edition of a Windows ISO to install (default 1)
@@ -122,8 +122,8 @@ async function main() {
     password: PASSWORD,
     hostname: `${HOST}.example.com`,
     ...(imageIndex ? { imageIndex } : {}),
-    // With the second one Debian 12 is installed in 15 minutes instead of 23,
-    // desktop and all. Windows has no such choice and ignores it.
+    // The second one shortens a Debian installation, to 9 to 15 minutes in CI
+    // from 23, and leaves the desktop in all the same. Windows ignores it.
     args: ["--time-zone=Europe/Berlin", "--package-selection-adjustment=minimal"],
   };
   const started = textOf(await tool("vm_unattended_install", install, 300_000));
@@ -143,7 +143,7 @@ async function main() {
   const boots = await bootInstaller();
   ok(`the installer is up${boots > 1 ? `, at boot ${boots}` : ""}`);
   // Windows restarts several times on its way and is left alone: only a
-  // Linux guest is known to hang, and Debian is there in 15 minutes.
+  // Linux guest is known to hang, and Debian is there in 9 to 15 minutes.
   const seconds = await waitForAdditions(60 * 60_000, windows ? undefined : 30 * 60_000);
   ok(`Guest Additions run ${Math.round(seconds / 60)} minutes later`);
   if (windows) {

@@ -59,7 +59,7 @@ Where VirtualBox knows the installer, the installation needs no vision loop: Vir
 vm_iso_info(iso)                            -> Windows10_64, and it can be installed unattended
 vm_create("Windows10_64")                   -> an empty VM
 vm_unattended_install(iso, user, password)  -> started; nothing to look at, nothing to type
-vm_wait_for_guest_additions()               -> a quarter of an hour later: Windows, the account, Guest Additions
+vm_wait_for_guest_additions()               -> 10 to 15 minutes later: Windows, the account, Guest Additions
 vm_guest_exec("cmd.exe", ["/c", "ver"])     -> text from here on, after one restart of the guest
 ```
 
@@ -110,7 +110,7 @@ Every row is checked by its effect inside the guest, not by the tool saying it w
 - **Ubuntu** runs on every pull request that touches the server ([`e2e.yml`](.github/workflows/e2e.yml), `test/e2e.mjs`) on a Linux host with VirtualBox 7.2.22, and was run by hand on a Windows 11 host with 7.2.0.
 - **Windows 11, 10 and 7** were run by hand with `test/e2e-windows.mjs` on a Windows 11 host with VirtualBox 7.2.0, against installed guests.
 - **Scaled screenshots and waiting for the screen on Windows 10** were checked by hand, outside `test/e2e-windows.mjs`: a click at a pixel of a 640-wide screenshot of a 1024x768 desktop opened the Start menu, and `vm_wait_for_screen` saw the desktop settle and change.
-- **Unattended installation:** Windows 10 and Windows Server 2016 were installed by hand with `test/e2e-unattended.mjs` on a Windows 11 host with VirtualBox 7.2.0, 16 and 7 minutes from an empty VM to running Guest Additions. The same test installs Debian 12 on a Linux host with VirtualBox 7.2.24 on every pull request that touches the server, in 15 minutes.
+- **Unattended installation:** Windows 10 and Windows Server 2016 were installed by hand with `test/e2e-unattended.mjs` on a Windows 11 host with VirtualBox 7.2.0: 9 to 16 minutes and 7 minutes from an empty VM to running Guest Additions. The same test installs Debian 12 on a Linux host with VirtualBox 7.2.24 on every pull request that touches the server, in 9 to 15 minutes.
 - **Windows XP** was installed and operated through the vision loop by hand, on version 1.0.
 - **Shared folder on Windows guests:** VirtualBox shows the share attached, and the guest answers "the network name cannot be found". Not understood yet.
 - **macOS hosts:** the unit tests run there; nothing has driven a real VM.

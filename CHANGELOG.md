@@ -26,10 +26,10 @@ fourteen bugs, most of them tools that had never worked on VirtualBox 7.
   for. Both tools answer with the new VM's name and UUID.
 - `vm_unattended_install` installs an operating system from its ISO without the vision loop:
   VirtualBox answers the installer's questions, creates the account and installs Guest Additions.
-  Windows 10 went from an empty VM to running Guest Additions in 16 minutes, Debian 12 in 15.
-  `vm_iso_info` says what is on an ISO: the `osTypeId` to create the VM with, the editions a
-  Windows ISO holds, and whether it can be installed this way. `vm_install_guide` points to both
-  first.
+  Windows 10 went from an empty VM to running Guest Additions in 9 to 16 minutes, Debian 12 in 9
+  to 23. `vm_iso_info` says what is on an ISO: the `osTypeId` to create the VM with, the editions
+  a Windows ISO holds, and whether it can be installed this way. `vm_install_guide` points to
+  both first.
 - Every tool carries MCP annotations: a title, whether it only reads, and whether what it changes
   can be destructive. A client can let `vm_screenshot`, `vm_list` or `vm_wait_for_network` through
   without asking, and ask before `vm_delete`.

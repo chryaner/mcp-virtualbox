@@ -220,7 +220,8 @@ Things the end-to-end runs taught that are not visible in the code:
 - `unattended install --time-zone=UTC` writes `GMT` into a Windows answer file, which Windows does
   not know. `Etc/UTC` and names like `Europe/Berlin` arrive as they should.
 - `unattended install --package-selection-adjustment=minimal` installs the GNOME desktop on
-  Debian 12 all the same, in 15 minutes instead of 23.
+  Debian 12 all the same. The installation is shorter with it: 9 to 15 minutes in CI, 23 in the
+  one run without.
 - A Linux guest that runs its kernel's own `vboxguest` module (Debian 12 after an unattended
   installation) reports that module's `6.0.0 r127566` as `GuestAdditionsVersion`. What is installed
   is in the guest property `/VirtualBox/GuestAdd/Version`.
